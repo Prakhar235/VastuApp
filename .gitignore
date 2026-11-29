@@ -16,3 +16,9 @@ gradle-wrapper.jar
 # Firebase config is per-developer/per-project — see README's
 # "Wiring up Firebase Auth" section for how to generate your own.
 app/google-services.json
+
+# Local build/tool output and per-developer config
+.kotlin/
+.firebase/
+app/release/
+GoogleService-Info.plist

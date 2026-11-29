@@ -9,14 +9,14 @@ plugins {
 
 android {
     namespace = "com.vastutalks.app"
-    compileSdk = 35
+    compileSdk = 36
 
     defaultConfig {
         applicationId = "com.vastutalks.app"
         minSdk = 24
-        targetSdk = 35
-        versionCode = 5
-        versionName = "1.4"
+        targetSdk = 36
+        versionCode = 8
+        versionName = "1.7"
 
         // Demo-call AI agent key, read from local.properties (gitignored).
         // NOTE: anything in BuildConfig ships inside the APK and can be
@@ -104,7 +104,10 @@ dependencies {
     implementation("io.coil-kt:coil-compose:2.7.0")
 
     // Agora RTC SDK — real audio/video calling engine
-    implementation("io.agora.rtc:full-sdk:4.5.1")
+    implementation("io.agora.rtc:full-sdk:4.5.1") {
+        // Screen sharing is unused; leaving it in adds FOREGROUND_SERVICE_MEDIA_PROJECTION.
+        exclude(group = "io.agora.rtc", module = "full-screen-sharing")
+    }
 
     // Debug tooling
     debugImplementation("androidx.compose.ui:ui-tooling")

@@ -282,7 +282,7 @@ fun HomeScreen(
 }
 
 @Composable
-private fun NormalUserHome(
+internal fun NormalUserHome(
     liveExperts: List<ExpertProfile>,
     now: Long,
     posts: List<Post>,

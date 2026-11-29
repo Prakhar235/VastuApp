@@ -66,6 +66,8 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalUriHandler
+import com.vastutalks.app.util.AppLinks
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -128,6 +130,7 @@ fun ProfileScreen(
     profileViewModel: ProfileViewModel = viewModel()
 ) {
     val context = LocalContext.current
+    val uriHandler = LocalUriHandler.current
     val uiState by profileViewModel.uiState.collectAsState()
     val user = profileViewModel.currentUser
     var selectedTab by remember { mutableStateOf(ProfileTab.PROFILE) }
@@ -250,7 +253,7 @@ fun ProfileScreen(
                     item {
                         MenuSection("Support & Legal") {
                             MenuRow(Icons.Outlined.HelpOutline, "Help & Support") { sheet = ProfileSheet.HELP }
-                            MenuRow(Icons.Outlined.Shield, "Privacy Policy") { sheet = ProfileSheet.PRIVACY }
+                            MenuRow(Icons.Outlined.Shield, "Privacy Policy") { uriHandler.openUri(AppLinks.PRIVACY_POLICY) }
                             MenuRow(Icons.Outlined.Description, "Terms & Conditions", last = true) { sheet = ProfileSheet.TERMS }
                         }
                     }

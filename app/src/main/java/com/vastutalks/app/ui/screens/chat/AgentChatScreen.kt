@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.ChevronLeft
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.outlined.AccountBalanceWallet
@@ -216,8 +217,15 @@ class AgentChatViewModel(application: Application) : AndroidViewModel(applicatio
         store.save(messages, agent.exportHistory(), images.size)
     }
 
-    /** Runs one agent turn at a time, posting her reply (and marked photo) to the chat. */
-    private fun ask(request: suspend () -> AgentTurn) {
+    /** Replies to a recorded question, for the screen to read aloud as well as show. */
+    private val _spokenReplies = kotlinx.coroutines.flow.MutableSharedFlow<String>(extraBufferCapacity = 4)
+    val spokenReplies: kotlinx.coroutines.flow.SharedFlow<String> = _spokenReplies
+
+    /**
+     * Runs one agent turn at a time, posting her reply (and marked photo) to
+     * the chat. With [speak], the reply is also handed to [spokenReplies].
+     */
+    private fun ask(speak: Boolean = false, request: suspend () -> AgentTurn) {
         val generation = chatGeneration
         pendingTurns++
         viewModelScope.launch {
@@ -225,7 +233,10 @@ class AgentChatViewModel(application: Application) : AndroidViewModel(applicatio
                 turnLock.withLock {
                     if (generation != chatGeneration) return@withLock
                     val turn = request()
-                    if (generation == chatGeneration) add(turn.chatText, ChatSender.AGENT, turn.markedPhoto)
+                    if (generation == chatGeneration) {
+                        add(turn.chatText, ChatSender.AGENT, turn.markedPhoto)
+                        if (speak) _spokenReplies.tryEmit(turn.chatText)
+                    }
                 }
             } finally {
                 pendingTurns--
@@ -237,22 +248,29 @@ class AgentChatViewModel(application: Application) : AndroidViewModel(applicatio
         val text = input.trim()
         if (text.isEmpty() || !isLoaded) return
         input = ""
+        send(text, speak = false)
+    }
+
+    private fun send(text: String, speak: Boolean) {
         add(text, ChatSender.USER)
-        ask { agent.reply(text) }
+        ask(speak) { agent.reply(text) }
     }
 
     /** True while a recorded voice note is being turned into text. */
     var transcribing by mutableStateOf(false)
         private set
 
-    /** Turns a recorded voice note (16 kHz WAV) into text, then sends the transcript like a typed message. */
+    /**
+     * Turns a recorded voice note (16 kHz WAV) into text and sends it; her
+     * reply is shown and also spoken (see [spokenReplies]).
+     */
     fun sendVoice(wav: ByteArray, onFail: (String) -> Unit) {
         if (!isLoaded) return
         transcribing = true
         viewModelScope.launch {
             val text = try { agent.transcribe(wav) } finally { transcribing = false }
             if (text.isNullOrBlank()) onFail(tr("Couldn't catch that — try again.", "सुनाई नहीं दिया — फिर से बोलें।"))
-            else { input = text; sendTyped() }
+            else send(text.trim(), speak = true)
         }
     }
 
@@ -308,7 +326,27 @@ fun AgentChatScreen(
     val micPermission = androidx.activity.compose.rememberLauncherForActivityResult(
         androidx.activity.result.contract.ActivityResultContracts.RequestPermission()
     ) { granted -> if (granted) recorder.start() else toast(tr("Allow the microphone to record your question.", "सवाल रिकॉर्ड करने के लिए माइक की अनुमति दें।")) }
+    // Replies to a recorded question are read aloud as well as shown.
+    val voice = com.vastutalks.app.ui.components.rememberAgentVoice()
+    androidx.compose.runtime.LaunchedEffect(voice) {
+        viewModel.spokenReplies.collect { voice.speak(spokenForm(it)) }
+    }
+    // Stop talking once the user asks something new (typed, photo, prompt…).
+    androidx.compose.runtime.LaunchedEffect(voice) {
+        androidx.compose.runtime.snapshotFlow { viewModel.messages.lastOrNull() }
+            .collect { if (it?.sender == ChatSender.USER) voice.stop() }
+    }
+    // …or leaves the app.
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    androidx.compose.runtime.DisposableEffect(lifecycleOwner, voice) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_STOP) voice.stop()
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
     val startRecording = {
+        voice.stop()
         if (androidx.core.content.ContextCompat.checkSelfPermission(context, android.Manifest.permission.RECORD_AUDIO) == android.content.pm.PackageManager.PERMISSION_GRANTED) recorder.start()
         else micPermission.launch(android.Manifest.permission.RECORD_AUDIO)
     }
@@ -331,6 +369,8 @@ fun AgentChatScreen(
                 isTyping = viewModel.pendingTurns > 0,
                 recorder = recorder,
                 transcribing = viewModel.transcribing,
+                speaking = voice.isSpeaking,
+                onStopSpeaking = voice::stop,
                 onAttach = { attachOpen = true },
                 onRecord = startRecording,
                 onOpenReport = onOpenReport,
@@ -395,7 +435,7 @@ internal fun AnayraAvatar(size: androidx.compose.ui.unit.Dp, radius: androidx.co
 
 /** Back, Anayra · Online, then the EN | हिं toggle. (Voice is a recorded note in the composer, not a live call.) */
 @Composable
-private fun ChatHeader(onBack: () -> Unit) {
+internal fun ChatHeader(onBack: () -> Unit) {
     Row(
         Modifier.fillMaxWidth().padding(horizontal = 17.5.dp, vertical = 10.5.dp),
         verticalAlignment = Alignment.CenterVertically
@@ -436,7 +476,7 @@ private const val RATE_PER_MIN = 5
  * bar. Nothing is actually charged — there's no payment backend yet.
  */
 @Composable
-private fun FreeMinutesBar() {
+internal fun FreeMinutesBar() {
     val started = remember { System.currentTimeMillis() }
     val elapsed by androidx.compose.runtime.produceState(0) {
         while (true) { value = ((System.currentTimeMillis() - started) / 1000).toInt(); kotlinx.coroutines.delay(1000) }
@@ -507,6 +547,8 @@ private fun DesignAgentChat(
     isTyping: Boolean,
     recorder: com.vastutalks.app.ui.components.VoiceRecorder,
     transcribing: Boolean,
+    speaking: Boolean,
+    onStopSpeaking: () -> Unit,
     onAttach: () -> Unit,
     onRecord: () -> Unit,
     onOpenReport: (Int) -> Unit,
@@ -592,6 +634,7 @@ private fun DesignAgentChat(
                 }
             }
             if (recorder.isRecording) RecordingBanner(recorder)
+            else if (speaking) SpeakingBanner(onStop = onStopSpeaking)
             Row(Modifier.padding(horizontal = 17.5.dp), verticalAlignment = Alignment.CenterVertically) {
                 Box(
                     Modifier
@@ -678,6 +721,44 @@ private fun RecordingBanner(recorder: com.vastutalks.app.ui.components.VoiceReco
     }
 }
 
+/** Shown while Anayra reads a reply aloud, with a Stop button. */
+@Composable
+private fun SpeakingBanner(onStop: () -> Unit) {
+    Row(
+        Modifier
+            .padding(start = 17.5.dp, end = 17.5.dp, bottom = 10.dp)
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(Color(0xFFFAF5FF))
+            .border(1.dp, Color(0xFFE9D5FF), RoundedCornerShape(14.dp))
+            .padding(start = 14.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(Icons.AutoMirrored.Filled.VolumeUp, null, tint = VastuPrimary, modifier = Modifier.size(18.dp))
+        Text(
+            tr("${AnanyaAgent.NAME} is speaking…", "${AnanyaAgent.NAME} बोल रही हैं…"),
+            fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, color = VastuPrimary,
+            modifier = Modifier.weight(1f).padding(start = 10.dp)
+        )
+        Text(
+            tr("Stop", "रोकें"),
+            fontSize = 12.sp, fontWeight = FontWeight.Bold, color = VastuPrimary,
+            modifier = Modifier
+                .clip(RoundedCornerShape(10.dp))
+                .clickable(onClickLabel = tr("Stop speaking", "बोलना रोकें"), onClick = onStop)
+                .padding(horizontal = 12.dp, vertical = 8.dp)
+        )
+    }
+}
+
+/** A chat reply as it should be read out: no markdown, bullets or emoji. */
+private fun spokenForm(text: String): String = text
+    .replace(Regex("[*#_`]"), "")
+    .lines()
+    .joinToString("\n") { it.trim().removePrefix("- ").removePrefix("• ").trim() }
+    .replace(Regex("[\\p{So}\\p{Cs}]"), "")
+    .trim()
+
 @Composable
 private fun ComposerButton(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, bg: Color, tint: Color, enabled: Boolean = true, onClick: () -> Unit) {
     Box(
@@ -713,7 +794,7 @@ private fun WaveBars(level: Float) {
 }
 
 @Composable
-private fun DesignBubble(m: AgentChatMessage) {
+internal fun DesignBubble(m: AgentChatMessage) {
     val mine = m.sender == ChatSender.USER
     val shape = if (mine) RoundedCornerShape(21.dp, 21.dp, 6.dp, 21.dp) else RoundedCornerShape(21.dp, 21.dp, 21.dp, 6.dp)
     Row(Modifier.fillMaxWidth(), horizontalArrangement = if (mine) Arrangement.End else Arrangement.Start) {

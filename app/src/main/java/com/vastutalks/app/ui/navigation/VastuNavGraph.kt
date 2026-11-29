@@ -1,5 +1,7 @@
 package com.vastutalks.app.ui.navigation
 
+import androidx.compose.ui.platform.LocalUriHandler
+import com.vastutalks.app.util.AppLinks
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
@@ -159,6 +161,7 @@ fun VastuNavGraph(
             route = Routes.CREATE_ACCOUNT,
             arguments = listOf(navArgument("expert") { type = NavType.BoolType; defaultValue = false })
         ) { backStackEntry ->
+            val uriHandler = LocalUriHandler.current
             CreateAccountScreen(
                 startAsExpert = backStackEntry.arguments?.getBoolean("expert") ?: false,
                 onBack = { navController.popBackStack() },
@@ -172,7 +175,7 @@ fun VastuNavGraph(
                     }
                 },
                 onOpenTerms = { /* TODO: open terms screen / web view */ },
-                onOpenPrivacyPolicy = { /* TODO: open privacy policy screen / web view */ }
+                onOpenPrivacyPolicy = { uriHandler.openUri(AppLinks.PRIVACY_POLICY) }
             )
         }
 

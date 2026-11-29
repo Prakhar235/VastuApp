@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Vastu Talks – Delete Your Account</title>
+<style>
+  body{font-family:-apple-system,Segoe UI,Roboto,Arial,sans-serif;line-height:1.6;color:#222;background:#fff;max-width:760px;margin:0 auto;padding:24px 16px 64px}
+  h1{font-size:1.8rem;margin-bottom:4px} h2{font-size:1.2rem;margin-top:32px}
+  .muted{color:#666;font-size:.9rem} li{margin:4px 0}
+  form{background:#f7f5f0;border:1px solid #e5e0d5;border-radius:10px;padding:16px;margin-top:12px}
+  label{display:block;font-weight:600;margin-top:10px}
+  input,textarea{width:100%;box-sizing:border-box;padding:10px;border:1px solid #ccc;border-radius:6px;font:inherit}
+  button{margin-top:14px;background:#b3261e;color:#fff;border:0;border-radius:6px;padding:12px 18px;font:inherit;font-weight:600;cursor:pointer}
+</style>
+</head>
+<body>
+<h1>Delete your Vastu Talks account</h1>
+<p class="muted">App: Vastu Talks (<code>com.vastutalks.app</code>), developer: Vastu Talks</p>
+
+<p>You can ask us to delete your Vastu Talks account and the data linked to it at any time. This applies to both user and expert (Partner) accounts.</p>
+
+<h2>How to request deletion</h2>
+<ol>
+  <li>Fill in the form below with the email address you use to sign in to Vastu Talks, then tap <b>Request deletion</b>. Your email app will open with the request ready to send.</li>
+  <li>Or email <a href="mailto:vastucompanyapp@gmail.com?subject=Delete%20my%20Vastu%20Talks%20account">vastucompanyapp@gmail.com</a> from your registered email address with the subject “Delete my Vastu Talks account”.</li>
+  <li>We may reply to confirm that the request came from the account owner.</li>
+  <li>Your account and data will be deleted within 30 days of confirmation.</li>
+</ol>
+
+<form id="f">
+  <label for="email">Registered email address</label>
+  <input id="email" type="email" required placeholder="you@example.com">
+  <label for="name">Name on the account (optional)</label>
+  <input id="name" type="text">
+  <label for="reason">Reason (optional)</label>
+  <textarea id="reason" rows="3"></textarea>
+  <button type="submit">Request deletion</button>
+</form>
+
+<h2>Data that will be deleted</h2>
+<ul>
+  <li>Your account and sign-in details (name, email, phone number, password, profile photo).</li>
+  <li>Your profile, and for experts, your expert profile, articles and posts.</li>
+  <li>Your chat messages, photos and media, call history and likes/comments.</li>
+  <li>Conversations and room photos shared with the AI assistant that are stored on our servers.</li>
+  <li>Push-notification tokens linked to your devices.</li>
+</ul>
+
+<h2>Data that may be kept</h2>
+<ul>
+  <li>Messages you sent to another person may stay visible in that person's chat history, shown without your profile.</li>
+  <li>Limited records we are required to keep by law (for example for fraud prevention or legal requests), kept only as long as the law requires — up to 180 days unless a longer period is legally required.</li>
+  <li>Files saved on your own device (transcripts, photos, drawings, videos) are not on our servers; you can delete them from your device or by uninstalling the app.</li>
+</ul>
+
+<p class="muted">See our <a href="privacy.html">Privacy Policy</a> for more details.</p>
+
+<script>
+document.getElementById('f').addEventListener('submit', function (e) {
+  e.preventDefault();
+  var email = document.getElementById('email').value.trim();
+  var name = document.getElementById('name').value.trim();
+  var reason = document.getElementById('reason').value.trim();
+  var body = 'Please delete my Vastu Talks account and associated data.\n\n' +
+    'Registered email: ' + email + '\n' +
+    (name ? 'Name: ' + name + '\n' : '') +
+    (reason ? 'Reason: ' + reason + '\n' : '');
+  window.location.href = 'mailto:vastucompanyapp@gmail.com?subject=' +
+    encodeURIComponent('Delete my Vastu Talks account') + '&body=' + encodeURIComponent(body);
+});
+</script>
+</body>
+</html>
