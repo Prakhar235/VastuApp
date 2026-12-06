@@ -303,3 +303,14 @@ exports.onChatMessageCreated = onDocumentCreated("chats/{chatId}/messages/{messa
     logger.warn(`Couldn't push chat message to ${recipient}`, e);
   }
 });
+
+// Wallet top-ups (Google Play) and per-minute billing — see billing.js.
+const billing = require("./billing");
+exports.verifyPlayPurchase = billing.verifyPlayPurchase;
+exports.billingTick = billing.billingTick;
+
+// "Notify me when online" pushes and session ratings — see experts.js.
+const experts = require("./experts");
+exports.onExpertPresence = experts.onExpertPresence;
+exports.rateSession = experts.rateSession;
+exports.requestPayout = experts.requestPayout;

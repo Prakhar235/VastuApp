@@ -10,9 +10,9 @@ object CallPricing {
 }
 
 /**
- * Rating, likes and price shown for an expert. There's no rating system
- * yet — these will be calculated from completed calls — so every expert
- * shows 0 for now rather than made-up numbers.
+ * Rating and reviews shown for an expert, from expertStats/{uid}, which only
+ * the rateSession Cloud Function writes (ratings come only from paid
+ * sessions). 0 until someone has rated them.
  */
 data class ExpertDisplayExtras(
     val rating: Double = 0.0,
@@ -20,12 +20,40 @@ data class ExpertDisplayExtras(
     val likes: Int = 0,
     val pricePerSession: Int = 0
 ) {
-    /** "0" with no ratings, otherwise one decimal ("4.8"). */
-    val ratingLabel: String get() = if (rating <= 0.0) "0" else String.format(java.util.Locale.US, "%.1f", rating)
+    /** "New" with no ratings, otherwise one decimal ("4.8"). */
+    val ratingLabel: String get() = if (rating <= 0.0) "New" else String.format(java.util.Locale.US, "%.1f", rating)
 }
 
 private val NO_RATINGS_YET = ExpertDisplayExtras()
 
-/** Until ratings are calculated from calls, every expert has none. */
-@Suppress("UNUSED_PARAMETER")
-fun expertDisplayExtrasFor(uid: String): ExpertDisplayExtras = NO_RATINGS_YET
+fun expertDisplayExtrasFor(uid: String): ExpertDisplayExtras = ExpertStats.stats[uid] ?: NO_RATINGS_YET
+
+/** Live ratings for every expert (expertStats/), started once at app launch. */
+object ExpertStats {
+    val stats = androidx.compose.runtime.mutableStateMapOf<String, ExpertDisplayExtras>()
+    private var started = false
+
+    fun start() {
+        if (started) return
+        started = true
+        com.google.firebase.auth.FirebaseAuth.getInstance().addAuthStateListener { auth ->
+            if (auth.currentUser == null || registration != null) return@addAuthStateListener
+            registration = com.google.firebase.firestore.FirebaseFirestore.getInstance().collection("expertStats")
+                .addSnapshotListener { snap, _ ->
+                    snap ?: return@addSnapshotListener
+                    stats.clear()
+                    snap.documents.forEach { d ->
+                        val count = (d.getLong("ratingCount") ?: 0L).toInt()
+                        val sum = d.getLong("ratingSum") ?: 0L
+                        stats[d.id] = ExpertDisplayExtras(
+                            rating = if (count > 0) sum.toDouble() / count else 0.0,
+                            reviewCount = count,
+                            likes = (d.getLong("likes") ?: 0L).toInt()
+                        )
+                    }
+                }
+        }
+    }
+
+    private var registration: com.google.firebase.firestore.ListenerRegistration? = null
+}

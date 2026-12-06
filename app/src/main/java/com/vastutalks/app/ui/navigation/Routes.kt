@@ -9,6 +9,8 @@ object Routes {
     /** The Partner app's sign-in for Vastu experts. */
     const val EXPERT_SIGN_IN = "expert_sign_in"
     const val FORGOT_PASSWORD = "forgot_password"
+    /** New accounts confirm their email here before Home. */
+    const val VERIFY_EMAIL = "verify_email"
     const val HOME = "home"
     const val PROFILE = "profile"
     /** Vastu experts write a post for the users' Posts tab. */

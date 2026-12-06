@@ -27,7 +27,8 @@ class CallSignalingRepository(
         callerName: String,
         calleeUid: String,
         calleeName: String,
-        callType: String
+        callType: String,
+        sharedReport: String = ""
     ): Result<CallRequest> {
         return try {
             val callId = UUID.randomUUID().toString()
@@ -40,7 +41,8 @@ class CallSignalingRepository(
                 calleeName = calleeName,
                 callType = callType,
                 status = CallRequestStatus.RINGING.name,
-                createdAtMillis = System.currentTimeMillis()
+                createdAtMillis = System.currentTimeMillis(),
+                sharedReport = sharedReport.take(4000)
             )
             collection().document(callId).set(request).await()
             Result.success(request)
@@ -67,6 +69,16 @@ class CallSignalingRepository(
             .toObjects(CallRequest::class.java)
             .maxByOrNull { it.createdAtMillis }
             ?.callerUid
+    }.getOrNull()
+
+    /** Expert side: the call they most recently accepted, for the caller's shared report. */
+    suspend fun latestAcceptedCall(expertUid: String): CallRequest? = runCatching {
+        collection()
+            .whereEqualTo("calleeUid", expertUid)
+            .whereEqualTo("status", CallRequestStatus.ACCEPTED.name)
+            .get().await()
+            .toObjects(CallRequest::class.java)
+            .maxByOrNull { it.createdAtMillis }
     }.getOrNull()
 
     /** Expert side: live stream of calls ringing for this uid. This is the "real-time" part — no polling, no push setup needed. */

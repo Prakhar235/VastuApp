@@ -64,6 +64,10 @@ class VastuMessagingService : FirebaseMessagingService() {
             showChatNotification(chatId, data["senderUid"] ?: return, data["senderName"].orEmpty(), data["body"].orEmpty())
             return
         }
+        if (data["type"] == "expert_online") {
+            showExpertOnlineNotification(data["expertUid"] ?: return, data["title"].orEmpty(), data["body"].orEmpty())
+            return
+        }
         if (data["type"] == "post_activity") {
             showPostActivityNotification(data["postId"] ?: return, data["title"].orEmpty(), data["body"].orEmpty())
             return
@@ -139,6 +143,28 @@ class VastuMessagingService : FirebaseMessagingService() {
             .build()
         // One per post, so a burst of likes updates a single notification.
         NotificationManagerCompat.from(this).notify("post:$postId".hashCode(), notification)
+    }
+
+    /** "Priya is online now", for someone who tapped Notify me; opens the app. */
+    private fun showExpertOnlineNotification(expertUid: String, title: String, body: String) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) return
+        val open = Intent(this, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK
+        }
+        val pendingIntent = PendingIntent.getActivity(
+            this, expertUid.hashCode(), open,
+            PendingIntent.FLAG_UPDATE_CURRENT or (if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) PendingIntent.FLAG_IMMUTABLE else 0)
+        )
+        val notification = NotificationCompat.Builder(this, POST_ACTIVITY_CHANNEL_ID)
+            .setSmallIcon(R.mipmap.ic_launcher)
+            .setContentTitle(title)
+            .setContentText(body)
+            .setContentIntent(pendingIntent)
+            .setAutoCancel(true)
+            .build()
+        NotificationManagerCompat.from(this).notify("online:$expertUid".hashCode(), notification)
     }
 
     private fun showIncomingCallNotification(callId: String, callerName: String, channelName: String, callType: String) {

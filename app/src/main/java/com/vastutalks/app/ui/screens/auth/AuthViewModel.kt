@@ -7,12 +7,40 @@ import com.vastutalks.app.data.repository.AuthRepository
 import com.vastutalks.app.data.repository.ExpertDetails
 import com.vastutalks.app.data.repository.ProfilePhotos
 import com.vastutalks.app.data.repository.UserRepository
+import com.google.firebase.FirebaseException
+import com.google.firebase.FirebaseTooManyRequestsException
+import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.PhoneAuthCredential
+import com.google.firebase.auth.PhoneAuthOptions
+import com.google.firebase.auth.PhoneAuthProvider
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+
+/** Where the sign-up mobile number is in verification. */
+sealed interface PhoneStep {
+    data object Idle : PhoneStep
+    data object Sending : PhoneStep
+    /** SMS sent; waiting for the 6-digit code. */
+    data class CodeSent(val phone: String, val checking: Boolean = false) : PhoneStep
+    data class Verified(val phone: String) : PhoneStep
+}
+
+/** "98765 43210", "+91 98765 43210" or "919876543210" → "+919876543210"; null if it isn't a usable number. */
+fun normalizeIndianPhone(input: String): String? {
+    val digits = input.filter(Char::isDigit)
+    return when {
+        input.trim().startsWith("+") && digits.length in 10..15 -> "+$digits"
+        digits.length == 10 -> "+91$digits"
+        digits.length == 12 && digits.startsWith("91") -> "+$digits"
+        digits.length == 11 && digits.startsWith("0") -> "+91${digits.drop(1)}"
+        else -> null
+    }
+}
 
 data class AuthUiState(
     val isLoading: Boolean = false,
@@ -31,6 +59,103 @@ class AuthViewModel(
 
     private val _uiState = MutableStateFlow(AuthUiState())
     val uiState: StateFlow<AuthUiState> = _uiState.asStateFlow()
+
+    private val _phoneStep = MutableStateFlow<PhoneStep>(PhoneStep.Idle)
+    val phoneStep: StateFlow<PhoneStep> = _phoneStep.asStateFlow()
+    private val _phoneError = MutableStateFlow<String?>(null)
+    val phoneError: StateFlow<String?> = _phoneError.asStateFlow()
+    private var verificationId: String? = null
+    private var resendToken: PhoneAuthProvider.ForceResendingToken? = null
+
+    /** Texts a code to [rawPhone]. On most phones Android reads the SMS itself and verifies without typing. */
+    fun sendPhoneCode(activity: android.app.Activity, rawPhone: String) {
+        val phone = normalizeIndianPhone(rawPhone)
+        if (phone == null) {
+            _phoneError.value = "Enter a valid 10-digit mobile number."
+            return
+        }
+        _phoneError.value = null
+        val resend = (_phoneStep.value as? PhoneStep.CodeSent)?.takeIf { it.phone == phone }?.let { resendToken }
+        _phoneStep.value = PhoneStep.Sending
+        val callbacks = object : PhoneAuthProvider.OnVerificationStateChangedCallbacks() {
+            override fun onVerificationCompleted(credential: PhoneAuthCredential) {
+                // Instant verification or SMS auto-read: no code to type.
+                verifyWith(credential, phone)
+            }
+
+            override fun onVerificationFailed(e: FirebaseException) {
+                _phoneStep.value = PhoneStep.Idle
+                _phoneError.value = when (e) {
+                    is FirebaseTooManyRequestsException -> "Too many attempts from this device. Please try again later."
+                    is com.google.firebase.auth.FirebaseAuthInvalidCredentialsException -> "That mobile number isn't valid."
+                    // Also raised when the SMS region policy blocks the number's country.
+                    else -> if ((e as? com.google.firebase.auth.FirebaseAuthException)?.errorCode == "ERROR_OPERATION_NOT_ALLOWED")
+                        "SMS verification isn't available for this number right now. Please try again later."
+                    else e.message ?: "Couldn't send the code. Please try again."
+                }
+            }
+
+            override fun onCodeSent(id: String, token: PhoneAuthProvider.ForceResendingToken) {
+                verificationId = id
+                resendToken = token
+                _phoneStep.value = PhoneStep.CodeSent(phone)
+            }
+        }
+        val options = PhoneAuthOptions.newBuilder(FirebaseAuth.getInstance())
+            .setPhoneNumber(phone)
+            .setTimeout(60L, TimeUnit.SECONDS)
+            .setActivity(activity)
+            .setCallbacks(callbacks)
+            .apply { if (resend != null) setForceResendingToken(resend) }
+            .build()
+        PhoneAuthProvider.verifyPhoneNumber(options)
+    }
+
+    /** Checks the 6-digit [code] the user typed. */
+    fun verifyPhoneCode(code: String) {
+        val step = _phoneStep.value as? PhoneStep.CodeSent ?: return
+        val id = verificationId ?: return
+        if (code.length != 6) {
+            _phoneError.value = "Enter the 6-digit code."
+            return
+        }
+        verifyWith(PhoneAuthProvider.getCredential(id, code), step.phone)
+    }
+
+    private fun verifyWith(credential: PhoneAuthCredential, phone: String) {
+        _phoneError.value = null
+        _phoneStep.value = PhoneStep.CodeSent(phone, checking = true)
+        viewModelScope.launch {
+            authRepository.signInWithPhone(credential).fold(
+                onSuccess = { _phoneStep.value = PhoneStep.Verified(phone) },
+                onFailure = {
+                    _phoneStep.value = if (verificationId != null) PhoneStep.CodeSent(phone) else PhoneStep.Idle
+                    _phoneError.value = it.message
+                }
+            )
+        }
+    }
+
+    /** The number was edited (or sign-up abandoned): drop the half-made, phone-only session. */
+    fun resetPhone() {
+        val user = authRepository.currentUser
+        if (user != null && user.email.isNullOrBlank()) authRepository.signOut()
+        verificationId = null
+        resendToken = null
+        _phoneError.value = null
+        _phoneStep.value = PhoneStep.Idle
+    }
+
+    fun resendEmailVerification(onResult: (String) -> Unit) {
+        viewModelScope.launch {
+            authRepository.resendEmailVerification().fold(
+                onSuccess = { onResult("Verification link sent again.") },
+                onFailure = { onResult(it.message ?: "Couldn't send the link.") }
+            )
+        }
+    }
+
+    suspend fun refreshEmailVerified(): Boolean = authRepository.refreshEmailVerified()
 
     /** Checked by the splash screen to skip Sign In when a session already exists. */
     fun isSignedIn(): Boolean = authRepository.currentUser != null
@@ -66,9 +191,14 @@ class AuthViewModel(
         expert: ExpertDetails?,
         onSuccess: () -> Unit
     ) {
+        val verified = _phoneStep.value as? PhoneStep.Verified
+        if (verified == null) {
+            _uiState.value = AuthUiState(errorMessage = "Verify your mobile number first.")
+            return
+        }
         _uiState.value = AuthUiState(isLoading = true)
         viewModelScope.launch {
-            val authResult = authRepository.signUp(email, password, fullName)
+            val authResult = authRepository.linkEmail(email, password, fullName)
             val user = authResult.getOrNull()
             if (user == null) {
                 _uiState.value = AuthUiState(isLoading = false, errorMessage = authResult.exceptionOrNull()?.message)
@@ -80,7 +210,7 @@ class AuthViewModel(
             // if it happens. Worst case they land on Home with a default role.
             val encodedPhoto = photo?.let { withContext(Dispatchers.Default) { ProfilePhotos.encode(it) } }.orEmpty()
             val profileResult = userRepository.createProfileForNewUser(
-                user.uid, fullName.trim(), email.trim(), role, phone.trim(), encodedPhoto, expert
+                user.uid, fullName.trim(), email.trim(), role, verified.phone, encodedPhoto, expert
             )
             _uiState.value = AuthUiState(
                 isLoading = false,

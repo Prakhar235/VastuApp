@@ -62,12 +62,15 @@ data class PostComment(
 /**
  * Stored at users/{uid}/notifications/{id}, written by Cloud Functions
  * when someone likes or comments on your post, or an expert replies to
- * your comment. [type] is "like", "comment" or "reply".
+ * your comment, or an expert you tapped "Notify me" on comes online.
+ * [type] is "like", "comment", "reply" or "expert_online".
  */
 data class AppNotification(
     val id: String = "",
     val type: String = "",
     val postId: String = "",
+    /** For "expert_online" (an expert the user asked to hear about came online). */
+    val expertUid: String = "",
     val actorName: String = "",
     val actorPhoto: String = "",
     val title: String = "",

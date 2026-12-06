@@ -65,6 +65,8 @@ import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.Verified
+import androidx.compose.material.icons.outlined.VerifiedUser
 import androidx.compose.material.icons.filled.WorkspacePremium
 import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.Search
@@ -190,7 +192,7 @@ fun HomeScreen(
             onSignOut = onSignOut
         )
         if (showNotifications) {
-            com.vastutalks.app.ui.screens.post.NotificationsSheet(onDismiss = { showNotifications = false }, onOpenPost = onOpenPost)
+            com.vastutalks.app.ui.screens.post.NotificationsSheet(onDismiss = { showNotifications = false }, onOpenPost = onOpenPost, onOpenExpert = onExpertCardClick)
         }
         return
     }
@@ -276,7 +278,7 @@ fun HomeScreen(
         }
     }
     if (showNotifications) {
-        com.vastutalks.app.ui.screens.post.NotificationsSheet(onDismiss = { showNotifications = false }, onOpenPost = onOpenPost)
+        com.vastutalks.app.ui.screens.post.NotificationsSheet(onDismiss = { showNotifications = false }, onOpenPost = onOpenPost, onOpenExpert = onExpertCardClick)
     }
     }
 }
@@ -300,10 +302,12 @@ internal fun NormalUserHome(
     var category by remember { mutableStateOf(HOME_CATEGORIES.first()) }
     var toast by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(toast) { if (toast != null) { kotlinx.coroutines.delay(1800); toast = null } }
+    var preSessionFor by remember { mutableStateOf<ExpertProfile?>(null) }
+    val context = androidx.compose.ui.platform.LocalContext.current
 
     val shownExperts = liveExperts.filter { category.matches(it) }
     // "Top rated & most loved": the six best by (placeholder) rating, then reviews.
-    val topRated = remember(liveExperts) {
+    val topRated = remember(liveExperts, com.vastutalks.app.data.model.ExpertStats.stats.toMap()) {
         liveExperts.sortedWith(
             compareByDescending<ExpertProfile> { expertDisplayExtrasFor(it.uid).rating }
                 .thenByDescending { expertDisplayExtrasFor(it.uid).reviewCount }
@@ -313,9 +317,10 @@ internal fun NormalUserHome(
     Box(Modifier.fillMaxSize()) {
         LazyColumn(contentPadding = PaddingValues(bottom = 24.dp)) {
             item { AnayraCard(onScan = onScanHome, onChat = onChatAgent) }
+            item { TrustBanner() }
             item {
                 UnderlineTabs(
-                    labels = listOf("Experts", "Posts"),
+                    labels = listOf("Experts", "Posts", "Vastu Store"),
                     selected = selectedTab.ordinal,
                     onSelect = { selectedTab = HomeTab.entries[it] },
                     modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 18.dp)
@@ -373,12 +378,14 @@ internal fun NormalUserHome(
                                 expert = expert,
                                 now = now,
                                 onOpen = { onExpertCardClick(expert.uid, expert.name) },
-                                onCall = { onCallExpert(expert.uid, expert.name, CallType.VIDEO) },
-                                onChat = { onChatExpert(expert.uid, expert.name) }
+                                onCall = { preSessionFor = expert },
+                                onChat = { onChatExpert(expert.uid, expert.name) },
+                                onToast = { toast = it }
                             )
                         }
                     }
                 }
+                HomeTab.STORE -> item { VastuStore(onToast = { toast = it }) }
                 HomeTab.POSTS -> {
                     if (posts.isEmpty()) {
                         item {
@@ -408,11 +415,56 @@ internal fun NormalUserHome(
                 }
             }
         }
+        preSessionFor?.let { expert ->
+            com.vastutalks.app.ui.components.PreSessionSheet(
+                expert = expert,
+                now = now,
+                video = true,
+                onDismiss = { preSessionFor = null },
+                onStart = { share ->
+                    preSessionFor = null
+                    startExpertCall(context, share) { onCallExpert(expert.uid, expert.name, CallType.VIDEO) }
+                },
+                onSeeOnline = { selectedTab = HomeTab.EXPERTS },
+                onToast = { toast = it }
+            )
+        }
         toast?.let { DesignToast(it, Modifier.align(Alignment.TopCenter).padding(top = 14.dp)) }
     }
 }
 
-private enum class HomeTab { EXPERTS, POSTS }
+/** Fills in what "Share my Anayra report" sends, then starts the call. */
+internal fun startExpertCall(context: android.content.Context, share: Boolean, start: () -> Unit) {
+    if (!share) { com.vastutalks.app.data.model.PendingShare.report = ""; start(); return }
+    kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Main).launch {
+        com.vastutalks.app.data.model.PendingShare.report = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            com.vastutalks.app.data.ai.AgentChatStore(context).sharedSummary().orEmpty()
+        }
+        start()
+    }
+}
+
+private enum class HomeTab { EXPERTS, POSTS, STORE }
+
+/** The design's green promise under Anayra's card. */
+@Composable
+private fun TrustBanner() {
+    Row(
+        Modifier
+            .padding(start = 20.dp, end = 20.dp, top = 12.dp)
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(Color(0xFFECFDF5))
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(Icons.Outlined.VerifiedUser, null, tint = Color(0xFF15803D), modifier = Modifier.size(18.dp))
+        Column(Modifier.padding(start = 10.dp)) {
+            Text("Practical remedies, never fear-based predictions.", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, color = Color(0xFF14532D), lineHeight = 17.sp)
+            Text("Every expert is verified: ID, certificates and a test consultation.", fontSize = 12.sp, color = Color(0xFF166534), lineHeight = 17.sp, modifier = Modifier.padding(top = 1.dp))
+        }
+    }
+}
 
 /** The design's category chips, matched against the expert's specialty. */
 private data class HomeCategory(val label: String, val keywords: List<String>) {
@@ -435,7 +487,7 @@ internal fun likesLabel(likes: Int): String =
 /** Round photo with status dot, first name, then ★ rating and ♥ likes. */
 @Composable
 private fun TopRatedItem(expert: ExpertProfile, now: Long, onOpen: () -> Unit) {
-    val extras = remember(expert.uid) { expertDisplayExtrasFor(expert.uid) }
+    val extras = expertDisplayExtrasFor(expert.uid)
     Column(
         Modifier
             .width(64.dp)
@@ -571,17 +623,24 @@ private fun CountBadge(count: Long, modifier: Modifier = Modifier) {
     }
 }
 
-/** One expert in the directory list: photo with status, name, specialty, ★ rating · rate, video call and chat. */
+/**
+ * One expert in the directory list: photo with status dot, name, specialty,
+ * a status pill ("Online" / "Offline · back 10 AM"), ★ rating · rate, then
+ * video call and chat — or, while they're offline, "Notify me".
+ */
 @Composable
 private fun ExpertRow(
     expert: ExpertProfile,
     now: Long,
     onOpen: () -> Unit,
     onCall: () -> Unit,
-    onChat: () -> Unit
+    onChat: () -> Unit,
+    onToast: (String) -> Unit
 ) {
-    val extras = remember(expert.uid) { expertDisplayExtrasFor(expert.uid) }
-    val canCall = !expert.isBusyAt(now)
+    val extras = expertDisplayExtrasFor(expert.uid)
+    val online = expert.isPresentAt(now)
+    val busy = online && expert.isBusyAt(now)
+    val notified = expert.uid in com.vastutalks.app.data.repository.NotifyWhenOnline.experts
     Column(Modifier.padding(horizontal = 20.dp)) {
         Row(
             Modifier
@@ -595,50 +654,86 @@ private fun ExpertRow(
                 StatusDot(directoryDotColor(expert, now), Modifier.align(Alignment.BottomEnd).offset(2.dp, 2.dp), size = 12.dp)
             }
             Column(Modifier.weight(1f).padding(start = 12.dp)) {
-                Text(expert.name, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold, color = TextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(expert.name, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold, color = TextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                    Icon(Icons.Filled.Verified, "Verified", tint = VastuPrimary, modifier = Modifier.padding(start = 4.dp).size(14.dp))
+                }
                 Text(
                     expert.displaySpecialty,
-                    fontSize = 11.sp,
-                    color = TextSecondary,
+                    fontSize = 12.sp,
+                    color = Color(0xFF5B6475),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.padding(top = 2.dp)
                 )
+                val (pillLabel, pillBg, pillFg) = when {
+                    busy -> Triple("Busy · back soon", Color(0xFFFEF3C7), Color(0xFFB45309))
+                    online -> Triple("Online", Color(0xFFECFDF5), Color(0xFF15803D))
+                    else -> Triple("Offline" + (expert.backLabel(now)?.let { " · $it" } ?: ""), Color(0xFFF1F1F5), Color(0xFF4B5563))
+                }
+                Row(
+                    Modifier
+                        .padding(top = 4.dp)
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(pillBg)
+                        .padding(horizontal = 7.dp, vertical = 1.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(Modifier.size(6.dp).clip(CircleShape).background(directoryDotColor(expert, now)))
+                    Text(" $pillLabel", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = pillFg, maxLines = 1)
+                }
                 Row(Modifier.padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Filled.Star, null, tint = StarGold, modifier = Modifier.size(11.dp))
-                    Text(" ${extras.ratingLabel}", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = TextPrimary)
-                    Text("  ·  ", fontSize = 11.sp, color = TextSecondary)
+                    Icon(Icons.Filled.Star, null, tint = StarGold, modifier = Modifier.size(12.dp))
+                    Text(" ${extras.ratingLabel}", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = TextPrimary)
+                    Text("  ·  ", fontSize = 12.sp, color = Color(0xFF5B6475))
                     Text(
-                        if (CallPricing.PAID_CALLS) SampleShop.rupees(extras.pricePerSession) else "Free",
-                        fontSize = 11.sp,
+                        "₹${com.vastutalks.app.data.billing.Wallet.expertRatePerMin}/min",
+                        fontSize = 12.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = TextPrimary
                     )
                 }
             }
-            // Both work while they're offline (a call rings their phone through a
-            // push); only a call they're already on blocks a new one.
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                Box(
-                    Modifier
-                        .size(38.dp)
-                        .clip(CircleShape)
-                        .background(Color.White)
-                        .border(1.dp, CardBorder, CircleShape)
-                        .clickable(enabled = canCall) { onCall() },
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(Icons.Outlined.Videocam, "Video call", tint = if (canCall) TextBody else TextHint, modifier = Modifier.size(16.dp))
+            if (online) {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Box(
+                        Modifier
+                            .size(42.dp)
+                            .clip(CircleShape)
+                            .background(Color.White)
+                            .border(1.dp, Color(0xFFECECF3), CircleShape)
+                            .clickable(enabled = !busy) { onCall() },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(Icons.Outlined.Videocam, "Video call ${expert.name}", tint = if (busy) TextHint else Color(0xFF4A5568), modifier = Modifier.size(18.dp))
+                    }
+                    Box(
+                        Modifier
+                            .size(42.dp)
+                            .clip(CircleShape)
+                            .background(VastuPrimary)
+                            .clickable { onChat() },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(Icons.AutoMirrored.Outlined.Chat, "Chat with ${expert.name}", tint = Color.White, modifier = Modifier.size(18.dp))
+                    }
                 }
-                Box(
+            } else {
+                Row(
                     Modifier
-                        .size(38.dp)
-                        .clip(CircleShape)
-                        .background(VastuPrimary)
-                        .clickable { onChat() },
-                    contentAlignment = Alignment.Center
+                        .height(42.dp)
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(if (notified) Color(0xFFF3F0FF) else Color.White)
+                        .border(1.dp, Color(0xFFDCDCE6), RoundedCornerShape(999.dp))
+                        .clickable {
+                            val on = com.vastutalks.app.data.repository.NotifyWhenOnline.toggle(expert.uid)
+                            onToast(if (on) "We’ll notify you when ${expert.name.split(' ').let { parts -> parts.getOrElse(parts.size - 2) { parts.first() } }} is online" else "Notification off")
+                        }
+                        .padding(horizontal = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(Icons.AutoMirrored.Outlined.Chat, "Chat", tint = Color.White, modifier = Modifier.size(16.dp))
+                    Icon(Icons.Outlined.Notifications, null, tint = TextPrimary, modifier = Modifier.size(15.dp))
+                    Text(" " + if (notified) "Notifying" else "Notify me", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = TextPrimary, maxLines = 1)
                 }
             }
         }

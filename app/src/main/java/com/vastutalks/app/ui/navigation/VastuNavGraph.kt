@@ -2,10 +2,13 @@ package com.vastutalks.app.ui.navigation
 
 import androidx.compose.ui.platform.LocalUriHandler
 import com.vastutalks.app.util.AppLinks
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Modifier
 import androidx.navigation.NavType
@@ -18,6 +21,7 @@ import com.vastutalks.app.data.model.CallHistoryEntry
 import com.vastutalks.app.data.model.CallType
 import com.vastutalks.app.data.repository.CallHistoryRepository
 import com.vastutalks.app.data.repository.UserRepository
+import com.vastutalks.app.data.repository.needsEmailVerification
 import com.vastutalks.app.ui.screens.auth.CreateAccountScreen
 import com.vastutalks.app.ui.screens.auth.SignInScreen
 import com.vastutalks.app.ui.screens.call.AgentCallingScreen
@@ -57,6 +61,10 @@ fun VastuNavGraph(
     val userRepository = remember { UserRepository() }
     val context = androidx.compose.ui.platform.LocalContext.current
 
+    /** New accounts that haven't opened the email link yet go to Verify Email instead of Home. */
+    fun homeOrVerify(): String =
+        if (FirebaseAuth.getInstance().currentUser?.needsEmailVerification() == true) Routes.VERIFY_EMAIL else Routes.HOME
+
     fun signOut() {
         navScope.launch {
             // Experts show as offline straight away (no-op for normal users).
@@ -92,8 +100,13 @@ fun VastuNavGraph(
                 // user who hasn't seen onboarding yet sees it once first.
                 val prefs = context.getSharedPreferences("vastu_prefs", android.content.Context.MODE_PRIVATE)
                 val hasSeenOnboarding = prefs.getBoolean("has_seen_onboarding", false)
+                val user = FirebaseAuth.getInstance().currentUser
+                // A phone-only session is a sign-up that was never finished.
+                if (user != null && user.email.isNullOrBlank()) FirebaseAuth.getInstance().signOut()
+                val signedIn = user != null && !user.email.isNullOrBlank()
                 val destination = when {
-                    FirebaseAuth.getInstance().currentUser != null -> Routes.HOME
+                    signedIn && user!!.needsEmailVerification() -> Routes.VERIFY_EMAIL
+                    signedIn -> Routes.HOME
                     !hasSeenOnboarding -> Routes.ONBOARDING
                     else -> Routes.SIGN_IN
                 }
@@ -126,7 +139,7 @@ fun VastuNavGraph(
         composable(Routes.SIGN_IN) {
             SignInScreen(
                 onSignInSuccess = {
-                    navController.navigate(Routes.HOME) {
+                    navController.navigate(homeOrVerify()) {
                         popUpTo(Routes.SIGN_IN) { inclusive = true }
                     }
                 },
@@ -139,7 +152,7 @@ fun VastuNavGraph(
         composable(Routes.EXPERT_SIGN_IN) {
             com.vastutalks.app.ui.screens.auth.ExpertSignInScreen(
                 onSignedIn = {
-                    navController.navigate(Routes.HOME) {
+                    navController.navigate(homeOrVerify()) {
                         popUpTo(0) { inclusive = true }
                     }
                 },
@@ -150,6 +163,15 @@ fun VastuNavGraph(
                 },
                 onApply = { navController.navigate(Routes.createAccount(expert = true)) },
                 onForgotPassword = { navController.navigate(Routes.FORGOT_PASSWORD) }
+            )
+        }
+
+        composable(Routes.VERIFY_EMAIL) {
+            com.vastutalks.app.ui.screens.auth.VerifyEmailScreen(
+                onVerified = {
+                    navController.navigate(Routes.HOME) { popUpTo(0) { inclusive = true } }
+                },
+                onUseAnotherAccount = ::signOut
             )
         }
 
@@ -166,10 +188,7 @@ fun VastuNavGraph(
                 startAsExpert = backStackEntry.arguments?.getBoolean("expert") ?: false,
                 onBack = { navController.popBackStack() },
                 onAccountCreated = {
-                    // Firebase's createUserWithEmailAndPassword already confirms
-                    // the account exists, so there's no phone/email OTP step to
-                    // wait on here — go straight to Home. OTP_VERIFY is left in
-                    // Routes/nav graph for when phone verification gets wired up.
+                    // Mobile and email are both verified by now (CreateAccountScreen).
                     navController.navigate(Routes.HOME) {
                         popUpTo(Routes.SIGN_IN) { inclusive = true }
                     }
@@ -351,6 +370,25 @@ fun VastuNavGraph(
             val calleeUid = URLDecoder.decode(backStackEntry.arguments?.getString("calleeUid") ?: "", "UTF-8")
             val calleeName = URLDecoder.decode(backStackEntry.arguments?.getString("calleeName") ?: "", "UTF-8")
             val callType = CallType.valueOf(backStackEntry.arguments?.getString("callType") ?: CallType.AUDIO.name)
+            // Calls to experts are paid: with no free minutes left today and less
+            // than a minute's worth in the wallet, offer Add money before ringing.
+            val wallet = com.vastutalks.app.data.billing.Wallet
+            val canAfford = wallet.balance >= wallet.expertRatePerMin
+            val calleeIsExpert by androidx.compose.runtime.produceState<Boolean?>(null, calleeUid, canAfford) {
+                value = if (canAfford) false else com.vastutalks.app.data.repository.UserRepository().getExpert(calleeUid).getOrNull() != null
+            }
+            var placeCall by androidx.compose.runtime.saveable.rememberSaveable { androidx.compose.runtime.mutableStateOf(false) }
+            if (canAfford || calleeIsExpert == false) placeCall = true
+            if (!placeCall) {
+                Box(Modifier.fillMaxSize().background(androidx.compose.ui.graphics.Color.White))
+                if (calleeIsExpert == true) {
+                    com.vastutalks.app.ui.components.AddMoneySheet(
+                        onDismiss = { navController.popBackStack() },
+                        message = "Calls with $calleeName are ₹${wallet.expertRatePerMin}/min — add money to call."
+                    )
+                }
+                return@composable
+            }
             LiveCallingScreen(
                 calleeUid = calleeUid,
                 calleeName = calleeName,
@@ -412,5 +450,8 @@ fun VastuNavGraph(
         }
 
     }
+    // Rate a finished session with an expert, over whichever screen comes next.
+    com.vastutalks.app.ui.components.SessionRatingHost()
+    com.vastutalks.app.ui.components.ExpertSummaryHost()
     }
 }

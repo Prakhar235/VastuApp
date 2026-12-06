@@ -24,6 +24,7 @@ import androidx.compose.material.icons.automirrored.filled.Reply
 import androidx.compose.material.icons.filled.ChatBubble
 import androidx.compose.material.icons.filled.ChevronLeft
 import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
@@ -56,7 +57,7 @@ import com.vastutalks.app.ui.theme.VastuPrimary
  * opens the post.
  */
 @Composable
-fun NotificationsScreen(onBack: () -> Unit, onOpenPost: (String) -> Unit) {
+fun NotificationsScreen(onBack: () -> Unit, onOpenPost: (String) -> Unit, onOpenExpert: (uid: String, name: String) -> Unit = { _, _ -> }) {
     val repository = remember { NotificationRepository() }
     val notifications by remember { repository.listen() }.collectAsState(initial = null)
 
@@ -94,7 +95,7 @@ fun NotificationsScreen(onBack: () -> Unit, onOpenPost: (String) -> Unit) {
             }
             else -> LazyColumn(contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp)) {
                 items(list, key = { it.id }) {
-                    NotificationRow(it, isNew = it.id in newThisVisit.orEmpty(), onClick = { onOpenPost(it.postId) })
+                    NotificationRow(it, isNew = it.id in newThisVisit.orEmpty(), onClick = { if (it.postId.isNotBlank()) onOpenPost(it.postId) else if (it.expertUid.isNotBlank()) onOpenExpert(it.expertUid, it.actorName) })
                 }
             }
         }
@@ -117,6 +118,7 @@ private fun NotificationRow(notification: AppNotification, isNew: Boolean, onCli
             ProfileAvatar(notification.actorPhoto, notification.actorName, size = 44.dp)
             val (icon, tint) = when (notification.type) {
                 "like" -> Icons.Filled.Favorite to Danger
+                "expert_online" -> Icons.Filled.Videocam to com.vastutalks.app.ui.theme.OnlineGreen
                 "reply" -> Icons.AutoMirrored.Filled.Reply to VastuPrimary
                 else -> Icons.Filled.ChatBubble to VastuPrimary
             }
@@ -152,7 +154,7 @@ private fun NotificationRow(notification: AppNotification, isNew: Boolean, onCli
  * message. Tapping a row marks it read and opens its post.
  */
 @Composable
-fun NotificationsSheet(onDismiss: () -> Unit, onOpenPost: (String) -> Unit) {
+fun NotificationsSheet(onDismiss: () -> Unit, onOpenPost: (String) -> Unit, onOpenExpert: (uid: String, name: String) -> Unit = { _, _ -> }) {
     val repository = remember { NotificationRepository() }
     val notifications by remember { repository.listen() }.collectAsState(initial = null)
     val scope = androidx.compose.runtime.rememberCoroutineScope()
@@ -202,6 +204,7 @@ fun NotificationsSheet(onDismiss: () -> Unit, onOpenPost: (String) -> Unit) {
             list.forEach { n ->
                 val (icon, tint) = when (n.type) {
                     "like" -> Icons.Filled.Favorite to Color(0xFFE53E3E)
+                    "expert_online" -> Icons.Filled.Videocam to com.vastutalks.app.ui.theme.OnlineGreen
                     "reply" -> Icons.AutoMirrored.Filled.Reply to VastuPrimary
                     else -> Icons.Filled.ChatBubble to VastuPrimary
                 }
@@ -213,7 +216,8 @@ fun NotificationsSheet(onDismiss: () -> Unit, onOpenPost: (String) -> Unit) {
                         .clickable {
                             scope.launch { repository.markRead(listOf(n.id)) }
                             onDismiss()
-                            onOpenPost(n.postId)
+                            if (n.postId.isNotBlank()) onOpenPost(n.postId)
+                            else if (n.expertUid.isNotBlank()) onOpenExpert(n.expertUid, n.actorName)
                         }
                         .padding(12.dp),
                     verticalAlignment = Alignment.Top

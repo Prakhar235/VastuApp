@@ -78,8 +78,17 @@ data class AgentChatMessage(
     /** Set on a room scan's report; the full report is saved with the chat (AgentChatStore.loadReport). */
     val hasReport: Boolean = false,
     /** When it was sent (epoch ms); 0 for messages saved before times were kept. */
-    val time: Long = System.currentTimeMillis()
+    val time: Long = System.currentTimeMillis(),
+    /** Classical Vastu texts her advice draws on, by name ("Mayamata"). */
+    val sources: List<String> = emptyList(),
+    /** Web pages backing up the same advice, found when the user taps "Show web sources". */
+    val links: List<WebLink> = emptyList(),
+    /** The question this reply answered, kept for that search. */
+    val question: String = ""
 )
+
+/** A web page cited under one of her replies. */
+data class WebLink(val title: String, val url: String)
 
 /**
  * Colours for the agent chat surfaces. The call uses the dark [DarkAgentTones];

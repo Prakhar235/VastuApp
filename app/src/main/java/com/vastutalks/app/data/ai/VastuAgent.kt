@@ -39,7 +39,9 @@ data class AgentTurn(
     val say: String,
     val board: BoardDrawing? = null,
     val markedPhoto: Bitmap? = null,
-    val details: String? = null
+    val details: String? = null,
+    /** Classical texts the advice comes from (chat only), shown under the reply, not spoken. */
+    val sources: List<String> = emptyList()
 ) {
     /** What goes in the chat bubble: the reply plus the written details. */
     val chatText: String get() = if (details.isNullOrBlank()) say else "$say\n\n$details"
@@ -388,6 +390,60 @@ class VastuAgent(
             .put("temperature", 0.7)
     }
 
+    /**
+     * Searches the web for pages backing up the advice in [answer] (to
+     * [question]) and returns the ones the search model actually cited — real
+     * URLs from OpenAI's web search, never written by the model itself.
+     * Empty if there's no key, nothing relevant, or the search fails.
+     */
+    suspend fun findWebLinks(question: String, answer: String): List<com.vastutalks.app.ui.components.WebLink> {
+        if (!isConfigured || answer.isBlank()) return emptyList()
+        return try {
+            withContext(Dispatchers.IO) {
+                val prompt = "Someone asked a Vastu Shastra consultant: \"${question.take(400)}\"\n" +
+                    "The consultant answered: \"${answer.replace("**", "").take(1200)}\"\n" +
+                    "Search the web for 2-3 reputable pages that explain this same Vastu guidance. Prefer books, " +
+                    "established publications and institutions over shops and ads. Reply in one short sentence, citing the pages."
+                val body = JSONObject()
+                    .put("model", WEB_SEARCH_MODEL)
+                    .put("tools", JSONArray().put(JSONObject().put("type", "web_search").put("search_context_size", "low")))
+                    .put("tool_choice", "required")
+                    .put("input", prompt)
+                val json = JSONObject(send(RESPONSES_ENDPOINT, "application/json", body.toString().toByteArray()))
+                val links = mutableListOf<com.vastutalks.app.ui.components.WebLink>()
+                val output = json.optJSONArray("output") ?: JSONArray()
+                for (i in 0 until output.length()) {
+                    val content = output.optJSONObject(i)?.optJSONArray("content") ?: continue
+                    for (j in 0 until content.length()) {
+                        val annotations = content.optJSONObject(j)?.optJSONArray("annotations") ?: continue
+                        for (k in 0 until annotations.length()) {
+                            val a = annotations.optJSONObject(k) ?: continue
+                            if (a.optString("type") != "url_citation") continue
+                            val url = cleanUrl(a.optString("url"))
+                            if (url.startsWith("https://") || url.startsWith("http://")) {
+                                links += com.vastutalks.app.ui.components.WebLink(a.optString("title").ifBlank { url }, url)
+                            }
+                        }
+                    }
+                }
+                // One link per page (the search often cites two pages of the same PDF).
+                links.distinctBy { it.url.substringBefore('#') }.take(3)
+            }
+        } catch (e: Exception) {
+            android.util.Log.w("VastuAgent", "Web search for sources failed", e)
+            emptyList()
+        }
+    }
+
+    /** Drops the utm_source=openai tag the search adds to every link. */
+    private fun cleanUrl(url: String): String {
+        val fragment = url.substringAfter('#', "").let { if (it.isEmpty()) "" else "#$it" }
+        val base = url.substringBefore('#')
+        val path = base.substringBefore('?')
+        val query = base.substringAfter('?', "").split('&').filter { it.isNotBlank() && !it.startsWith("utm_") }
+        return path + (if (query.isEmpty()) "" else "?" + query.joinToString("&")) + fragment
+    }
+
     private fun post(body: JSONObject): String =
         JSONObject(send(ENDPOINT, "application/json", body.toString().toByteArray()))
             .getJSONArray("choices").getJSONObject(0)
@@ -447,6 +503,9 @@ class VastuAgent(
         const val HINDI_TRANSCRIBE_MODEL = "whisper-1"
         private const val ENDPOINT = "https://api.openai.com/v1/chat/completions"
         private const val TRANSCRIBE_ENDPOINT = "https://api.openai.com/v1/audio/transcriptions"
+        private const val RESPONSES_ENDPOINT = "https://api.openai.com/v1/responses"
+        /** Finds web pages for the links under chat replies (OpenAI's web_search tool). */
+        const val WEB_SEARCH_MODEL = "gpt-4.1-mini"
         private const val MAX_HISTORY = 24
         /** The text chat is saved and picked up again later, so she remembers more of it. */
         private const val MAX_CHAT_HISTORY = 80
@@ -494,8 +553,26 @@ class VastuAgent(
                 the chat. Highlight only the advice itself (a short phrase or one sentence), not explanations,
                 greetings or praise. This applies to "say" and to each line of "details"; never use asterisks in
                 mark labels.
-            """.trimIndent() + "\n\n" + (if (BOARD_ENABLED) BOARD_PROMPT else "") + MARKS_PROMPT
+            """.trimIndent() + "\n\n" + (if (BOARD_ENABLED) BOARD_PROMPT else "") + MARKS_PROMPT +
+                (if (mode == AgentMode.CHAT) "\n\n" + SOURCES_PROMPT else "")
         }
+
+        /**
+         * Chat replies name the classical text behind the advice. Models make up
+         * chapter and verse numbers readily, so those are ruled out; web links
+         * come separately from a real search (findWebLinks).
+         */
+        private val SOURCES_PROMPT = """
+            Sources: add a "sources" array to your JSON reply naming the classical Vastu texts your advice is
+            based on, by title only — e.g. "Mayamata", "Manasara", "Vishvakarma Prakash", "Samarangana
+            Sutradhara", "Brihat Samhita". Name a text only if you are confident it really covers that topic.
+            Never invent chapter, verse or page numbers, quotations, authors or links. The classical texts cover
+            core layout — plot, entrances, room directions, the Brahmasthan, building proportions; most everyday
+            tips (mirrors, colours, plants, clocks, electronics, decor, remedies) are later practice that those
+            texts don't discuss, so for those use "Traditional Vastu practice" instead of naming a text. Use
+            an empty array for greetings and replies that give no Vastu advice. Write source names in English
+            even when replying in Hindi.
+        """.trimIndent()
 
         /**
          * The reply language, from the switch on the chat and call screens
@@ -597,7 +674,10 @@ class VastuAgent(
                 val parsed = (0 until shapes.length()).mapNotNull { i -> parseShape(shapes.optJSONObject(i)) }
                 if (parsed.isEmpty()) null else BoardDrawing(b.optString("title"), parsed)
             }
-            return AgentTurn(say, board, details = details)
+            val sources = json.optJSONArray("sources")?.let { a ->
+                (0 until a.length()).map { a.optString(it).replace("**", "").trim() }.filter { it.isNotBlank() && it != "null" }.distinct().take(4)
+            }.orEmpty()
+            return AgentTurn(say, board, details = details, sources = sources)
         }
 
         /** Arabic, Urdu and Persian letters (including the presentation-form blocks). */

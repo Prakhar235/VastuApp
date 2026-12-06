@@ -79,9 +79,15 @@ fun SignInScreen(
     onNavigateToCreateAccount: () -> Unit,
     onForgotPassword: () -> Unit = {},
     onExpertSignIn: () -> Unit = {},
-    authViewModel: AuthViewModel = viewModel()
+    authViewModel: AuthViewModel = viewModel(),
+    otp: PasswordResetViewModel = viewModel()
 ) {
     var phone by remember { mutableStateOf("") }
+    var code by remember { mutableStateOf("") }
+    // The mobile code verified an account: stay signed in and go on.
+    LaunchedEffect(otp.step) {
+        if (otp.step == PasswordResetViewModel.Step.NEW_PASSWORD) { otp.keepSignedIn(); onSignInSuccess() }
+    }
     var tab by remember { mutableIntStateOf(0) }
     var email by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
@@ -118,7 +124,7 @@ fun SignInScreen(
                 .padding(start = 24.dp, end = 24.dp, top = 24.dp, bottom = 0.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            if (EXTRA_SIGN_IN_OPTIONS) UnderlineTabs(listOf("Email", "Mobile"), tab, { tab = it })
+            UnderlineTabs(listOf("Email", "Mobile"), tab, { tab = it })
 
             if (tab == 0) {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -181,7 +187,7 @@ fun SignInScreen(
                             if (phone.isEmpty()) Text("Mobile number", color = com.vastutalks.app.ui.theme.TextHint, fontSize = 14.sp)
                             androidx.compose.foundation.text.BasicTextField(
                                 value = phone,
-                                onValueChange = { phone = it.filter(Char::isDigit).take(10) },
+                                onValueChange = { if (otp.step == PasswordResetViewModel.Step.PHONE) { phone = it.filter(Char::isDigit).take(10); otp.clearError() } },
                                 singleLine = true,
                                 textStyle = androidx.compose.ui.text.TextStyle(fontSize = 14.sp, color = TextPrimary, fontFamily = com.vastutalks.app.ui.theme.Poppins),
                                 keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = KeyboardType.Phone),
@@ -190,8 +196,35 @@ fun SignInScreen(
                             )
                         }
                     }
-                    // Phone sign-in needs Firebase phone auth, which isn't set up yet.
-                    PrimaryButton(text = "Get OTP", onClick = { comingSoon("Sign in with a mobile number is coming soon. Use your email for now.") })
+                    val sent = otp.step == PasswordResetViewModel.Step.CODE
+                    fun send() {
+                        var c: android.content.Context = context
+                        while (c !is android.app.Activity && c is android.content.ContextWrapper) c = c.baseContext
+                        val activity = c as? android.app.Activity ?: return
+                        code = ""
+                        otp.sendCode(activity, phone)
+                    }
+                    if (sent) {
+                        OtpBoxes(code = code, onChange = {
+                            code = it; otp.clearError()
+                            if (it.length == 6 && !otp.busy) otp.verifyCode(it)
+                        })
+                        Row(Modifier.fillMaxWidth()) {
+                            Text("Code sent to +91 $phone", fontSize = 12.sp, color = TextSecondary, modifier = Modifier.weight(1f))
+                            Text("Change", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = VastuPrimary, modifier = Modifier.padding(end = 12.dp).clickable { code = ""; otp.editNumber() })
+                            Text("Resend", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = VastuPrimary, modifier = Modifier.clickable(enabled = !otp.busy, onClick = ::send))
+                        }
+                    }
+                    otp.error?.let { Text(it, color = Danger, fontSize = 12.sp) }
+                    if (otp.busy) {
+                        Box(Modifier.fillMaxWidth().height(50.dp), contentAlignment = Alignment.Center) {
+                            CircularProgressIndicator(color = VastuPrimary, strokeWidth = 2.5.dp, modifier = Modifier.size(24.dp))
+                        }
+                    } else if (sent) {
+                        PrimaryButton(text = "Verify", onClick = { otp.verifyCode(code) })
+                    } else {
+                        PrimaryButton(text = "Get OTP", onClick = ::send)
+                    }
                 }
             }
 
@@ -362,10 +395,7 @@ private fun AiHero() {
     }
 }
 
-/**
- * Mobile-number (OTP) and Google sign-in aren't set up in Firebase yet, so
- * they're hidden and only email sign-in shows. Flip to true once they work.
- */
+/** Google sign-in isn't set up in Firebase yet, so it's hidden. Flip to true once it works. */
 private const val EXTRA_SIGN_IN_OPTIONS = false
 
 /** The four-colour Google "G". */

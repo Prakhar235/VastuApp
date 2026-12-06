@@ -6,6 +6,9 @@ import com.google.firebase.auth.FirebaseAuthInvalidUserException
 import com.google.firebase.auth.FirebaseAuthUserCollisionException
 import com.google.firebase.auth.FirebaseAuthWeakPasswordException
 import com.google.firebase.auth.FirebaseUser
+import com.google.firebase.FirebaseTooManyRequestsException
+import com.google.firebase.auth.EmailAuthProvider
+import com.google.firebase.auth.PhoneAuthCredential
 import kotlinx.coroutines.tasks.await
 
 /**
@@ -14,6 +17,14 @@ import kotlinx.coroutines.tasks.await
  * Kept deliberately small and framework-free (no Compose/ViewModel imports)
  * so it's easy to unit test or swap out later.
  */
+/**
+ * Accounts made since phone + email verification was added sign up through
+ * a verified number, so they carry the "phone" provider. Those must also
+ * confirm their email before using the app; older accounts are left as they are.
+ */
+fun FirebaseUser.needsEmailVerification(): Boolean =
+    !isEmailVerified && providerData.any { it.providerId == "phone" }
+
 class AuthRepository(
     private val firebaseAuth: FirebaseAuth = FirebaseAuth.getInstance()
 ) {
@@ -52,6 +63,62 @@ class AuthRepository(
         }
     }
 
+    /**
+     * Signs in with a verified phone [credential]. Sign-up starts here: the
+     * number is checked first, then [linkEmail] adds the email and password
+     * to the same account. A number that already belongs to a full account
+     * (one with an email) is turned away instead of signing into it.
+     */
+    suspend fun signInWithPhone(credential: PhoneAuthCredential): Result<FirebaseUser> {
+        return try {
+            val user = firebaseAuth.signInWithCredential(credential).await().user
+                ?: return Result.failure(IllegalStateException("Phone sign-in returned no user"))
+            if (!user.email.isNullOrBlank()) {
+                firebaseAuth.signOut()
+                return Result.failure(Exception("This mobile number is already registered. Sign in instead."))
+            }
+            Result.success(user)
+        } catch (e: Exception) {
+            Result.failure(mapPhoneError(e))
+        }
+    }
+
+    /** Adds email + password to the phone-verified account that's signed in, then emails a verification link. */
+    suspend fun linkEmail(email: String, password: String, displayName: String): Result<FirebaseUser> {
+        val user = firebaseAuth.currentUser
+            ?: return Result.failure(IllegalStateException("Verify your mobile number first."))
+        return try {
+            val linked = user.linkWithCredential(EmailAuthProvider.getCredential(email.trim(), password)).await().user ?: user
+            runCatching {
+                val profileUpdate = com.google.firebase.auth.UserProfileChangeRequest.Builder()
+                    .setDisplayName(displayName.trim())
+                    .build()
+                linked.updateProfile(profileUpdate).await()
+            }
+            runCatching { linked.sendEmailVerification().await() }
+            Result.success(linked)
+        } catch (e: Exception) {
+            Result.failure(mapAuthError(e))
+        }
+    }
+
+    suspend fun resendEmailVerification(): Result<Unit> {
+        val user = firebaseAuth.currentUser ?: return Result.failure(IllegalStateException("Not signed in"))
+        return try {
+            user.sendEmailVerification().await()
+            Result.success(Unit)
+        } catch (e: Exception) {
+            Result.failure(if (e is FirebaseTooManyRequestsException) Exception("Too many emails sent. Wait a few minutes and try again.") else mapAuthError(e))
+        }
+    }
+
+    /** Re-fetches the account from Firebase; true once the email link has been opened. */
+    suspend fun refreshEmailVerified(): Boolean {
+        val user = firebaseAuth.currentUser ?: return false
+        runCatching { user.reload().await() }
+        return firebaseAuth.currentUser?.isEmailVerified == true
+    }
+
     /** Emails a password-reset link to [email]. */
     suspend fun sendPasswordReset(email: String): Result<Unit> {
         return try {
@@ -64,6 +131,15 @@ class AuthRepository(
 
     fun signOut() {
         firebaseAuth.signOut()
+    }
+
+    private fun mapPhoneError(e: Exception): Exception {
+        val message = when (e) {
+            is FirebaseAuthInvalidCredentialsException -> "That code is incorrect or has expired."
+            is FirebaseTooManyRequestsException -> "Too many attempts. Please try again later."
+            else -> e.message ?: "Couldn't verify the number. Please try again."
+        }
+        return Exception(message, e)
     }
 
     /** Turns Firebase's exception types into short, user-facing messages. */

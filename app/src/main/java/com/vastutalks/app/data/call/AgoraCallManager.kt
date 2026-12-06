@@ -50,6 +50,10 @@ object AgoraCallManager {
     val remoteVideoOn: StateFlow<Boolean> = _remoteVideoOn.asStateFlow()
 
     /** The other person was in the call and has hung up (or dropped out). The call is over. */
+    private val _poorNetwork = MutableStateFlow(false)
+    /** Either side's connection is poor (Agora quality 4+): the call shows the design's weak-network note. */
+    val poorNetwork: StateFlow<Boolean> = _poorNetwork.asStateFlow()
+
     private val _remoteLeft = MutableStateFlow(false)
     val remoteLeft: StateFlow<Boolean> = _remoteLeft.asStateFlow()
 
@@ -73,6 +77,13 @@ object AgoraCallManager {
                 if (_remoteUid.value != null) sendControl(if (_localVideoOn.value) MSG_VIDEO_ON else MSG_VIDEO_OFF)
                 _connectionState.value = CallConnectionState.JOINED
             }
+        }
+
+        override fun onNetworkQuality(uid: Int, txQuality: Int, rxQuality: Int) {
+            // uid 0 is this device. 4 = poor, 5 = bad, 6 = down; 0 = unknown.
+            val worst = maxOf(txQuality, rxQuality)
+            if (worst == 0) return
+            mainHandler.post { _poorNetwork.value = worst >= 4 }
         }
 
         override fun onUserJoined(uid: Int, elapsed: Int) {
@@ -234,6 +245,7 @@ object AgoraCallManager {
      * fully tears down the engine. Safe to call multiple times.
      */
     fun leaveAndRelease() {
+        _poorNetwork.value = false
         _localVideoOn.value = false
         _remoteVideoOn.value = false
         _remoteLeft.value = false

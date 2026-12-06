@@ -198,7 +198,7 @@ fun ProfileScreen(
                     }
                 }
 
-                // Wallet — 0 until there's a payment backend (see SampleShop).
+                // Wallet — the real balance (data/billing/Wallet.kt); Add money pays through Google Play.
                 item {
                     Row(
                         Modifier
@@ -324,11 +324,7 @@ fun ProfileScreen(
 
         when (val open = sheet) {
             null -> {}
-            ProfileSheet.ADD -> AddMoneySheet(onDismiss = { sheet = null }) { amount ->
-                // No payment gateway yet, so nothing is credited.
-                sheet = null
-                toast = "Payments are coming soon"
-            }
+            ProfileSheet.ADD -> com.vastutalks.app.ui.components.AddMoneySheet(onDismiss = { sheet = null })
             ProfileSheet.EDIT -> EditProfileSheet(
                 name = displayName,
                 email = email,
@@ -519,45 +515,6 @@ private fun formatDuration(seconds: Int): String = when {
 
 private fun relative(millis: Long): String =
     if (millis <= 0) "" else android.text.format.DateUtils.getRelativeTimeSpanString(millis, System.currentTimeMillis(), android.text.format.DateUtils.MINUTE_IN_MILLIS).toString()
-
-@Composable
-private fun AddMoneySheet(onDismiss: () -> Unit, onPay: (Int) -> Unit) {
-    var amount by remember { mutableStateOf(1000) }
-    DesignSheet(onDismiss = onDismiss) {
-        SheetHeader("Add Credits", onClose = onDismiss, gradientTitle = true)
-        Column(Modifier.padding(top = 21.dp, bottom = 21.dp), verticalArrangement = Arrangement.spacedBy(10.5.dp)) {
-            SampleShop.topUps.forEach { (value, bonus) ->
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(Brush.horizontalGradient(listOf(Color(0xFFFAF5FF), Color(0xFFEEF2FF))))
-                        .border(2.dp, if (amount == value) VastuPrimary else Color(0xFFE9D5FF), RoundedCornerShape(14.dp))
-                        .clickable { amount = value }
-                        .padding(horizontal = 21.dp, vertical = 17.5.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(Modifier.weight(1f)) {
-                        Text("₹$value", fontSize = 17.5.sp, fontWeight = FontWeight.Bold, color = TextPrimary)
-                        if (bonus > 0) Text("+ ₹$bonus bonus", fontSize = 10.5.sp, color = Color(0xFF51CF66), fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 3.5.dp))
-                    }
-                    Icon(Icons.Filled.ChevronRight, null, tint = VastuPrimary, modifier = Modifier.size(20.dp))
-                }
-            }
-        }
-        Box(
-            Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(14.dp))
-                .background(Brush.horizontalGradient(listOf(VastuPrimary, VastuIndigo)))
-                .clickable { onPay(amount) }
-                .padding(vertical = 14.dp),
-            contentAlignment = Alignment.Center
-        ) {
-            Text("Proceed to Payment", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold)
-        }
-    }
-}
 
 @Composable
 private fun EditProfileSheet(
@@ -757,14 +714,30 @@ private fun SettingRow(label: String, sub: String, topBorder: Boolean, trailing:
 
 private data class Txn(val group: String, val type: String, val amount: Int, val date: String, val method: String)
 
-/** No payment ledger yet, so there are no transactions to show. */
-private val TRANSACTIONS = emptyList<Txn>()
+/** The wallet history from Firestore, grouped like the design ("This month", then "Earlier"). */
+private fun walletTransactions(): List<Txn> {
+    val monthStart = java.util.Calendar.getInstance().apply {
+        set(java.util.Calendar.DAY_OF_MONTH, 1); set(java.util.Calendar.HOUR_OF_DAY, 0)
+        set(java.util.Calendar.MINUTE, 0); set(java.util.Calendar.SECOND, 0); set(java.util.Calendar.MILLISECOND, 0)
+    }.timeInMillis
+    val dateFormat = SimpleDateFormat("d MMM, h:mm a", Locale.getDefault())
+    return com.vastutalks.app.data.billing.Wallet.transactions.map {
+        Txn(
+            group = if (it.timeMillis >= monthStart) "This month" else "Earlier",
+            type = it.title,
+            amount = it.amount,
+            date = if (it.timeMillis > 0) dateFormat.format(Date(it.timeMillis)) else "Just now",
+            method = it.method
+        )
+    }
+}
 
 @Composable
 private fun TransactionsSheet(onDismiss: () -> Unit) {
     var filter by remember { mutableStateOf("all") }
-    val list = TRANSACTIONS.filter { filter == "all" || (filter == "in") == (it.amount > 0) }
-    val month = TRANSACTIONS.filter { it.group == "This month" }
+    val all = walletTransactions()
+    val list = all.filter { filter == "all" || (filter == "in") == (it.amount > 0) }
+    val month = all.filter { it.group == "This month" }
     DesignSheet(onDismiss = onDismiss) {
         SheetHeader("Transactions", onClose = onDismiss, modifier = Modifier.offset(y = (-6).dp))
         Row(Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 14.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {

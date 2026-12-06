@@ -135,10 +135,12 @@ fun LiveCallingScreen(
             callerName = me.displayName ?: "Someone",
             calleeUid = calleeUid,
             calleeName = calleeName,
-            callType = callType.name
+            callType = callType.name,
+            sharedReport = com.vastutalks.app.data.model.PendingShare.report.also { com.vastutalks.app.data.model.PendingShare.report = "" }
         )
         result.fold(
             onSuccess = { request ->
+                com.vastutalks.app.data.model.ActiveCall.callId = request.callId
                 callId = request.callId
                 channelName = request.channelName
             },

@@ -136,9 +136,9 @@ private enum class ExpertTab(val label: String, val icon: ImageVector) {
  * switch, today's numbers, articles), Sessions (consultation history),
  * Earnings and Profile, with a sheet for a client's incoming call.
  *
- * Everything shown is real: calls are free for now ([com.vastutalks.app.data.model.CallPricing]),
- * so earnings read ₹0, and there's no rating system or scheduling yet, so
- * those show "New" and an empty Upcoming list instead of sample numbers.
+ * Everything shown is real: earnings are the expert's share of paid
+ * minutes (server-credited, expertEarnings/), ratings come from rated
+ * sessions (expertStats/).
  */
 @Composable
 fun ExpertAppScreen(
@@ -259,11 +259,13 @@ private fun HomeTab(
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            StatCard(Icons.Outlined.AccountBalanceWallet, "Earned today", SampleShop.rupees(today.sumOf { it.cost }), Color(0xFFFEF3C7), Color(0xFFB45309))
+            val earnings = com.vastutalks.app.data.repository.rememberExpertEarnings()
+            val dayStart = startOfDay(System.currentTimeMillis())
+            StatCard(Icons.Outlined.AccountBalanceWallet, "Earned today", com.vastutalks.app.data.repository.rupeesFromPaise(earnings.earnedBetween(dayStart, Long.MAX_VALUE)), Color(0xFFFEF3C7), Color(0xFFB45309))
             StatCard(Icons.AutoMirrored.Outlined.Chat, "Sessions today", today.size.toString(), Color(0xFFEEEAFE), Color(0xFF5B4BD6))
         }
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            StatCard(Icons.Outlined.Star, "Rating", "New", Color(0xFFFFF7ED), Color(0xFFEA580C))
+            StatCard(Icons.Outlined.Star, "Rating", me?.uid?.let { com.vastutalks.app.data.model.expertDisplayExtrasFor(it).ratingLabel } ?: "New", Color(0xFFFFF7ED), Color(0xFFEA580C))
             StatCard(Icons.Outlined.Schedule, "Consultations", (me?.consultationsCompleted ?: 0L).toString(), Color(0xFFECFDF5), Color(0xFF15803D))
         }
     }
@@ -520,18 +522,17 @@ private fun HistoryRow(entry: CallHistoryEntry, divider: Boolean) {
 
 @Composable
 private fun EarningsTab(history: List<CallHistoryEntry>) {
+    val earnings = com.vastutalks.app.data.repository.rememberExpertEarnings()
     val weekStart = remember { startOfWeek() }
-    val week = remember(history) {
-        (0 until 7).map { d ->
-            val from = weekStart + d * DAY_MILLIS
-            history.filter { it.startTimeMillis in from until from + DAY_MILLIS }.sumOf { it.cost }
-        }
+    val week = (0 until 7).map { d ->
+        val from = weekStart + d * DAY_MILLIS
+        (earnings.earnedBetween(from, from + DAY_MILLIS) / 100).toInt()
     }
-    val weekTotal = week.sum()
-    val thisWeek = history.filter { it.startTimeMillis >= weekStart }
-    val chat = thisWeek.filter { it.callType != CallType.VIDEO.name }.sumOf { it.cost }
-    val video = thisWeek.filter { it.callType == CallType.VIDEO.name }.sumOf { it.cost }
-    val balance = 0 // no payments yet: nothing has been earned to withdraw
+    val weekPaise = earnings.earnedBetween(weekStart, Long.MAX_VALUE)
+    val lastWeekPaise = earnings.earnedBetween(weekStart - 7 * DAY_MILLIS, weekStart)
+    val balance = earnings.balancePaise
+    val scope = rememberCoroutineScope()
+    var withdrawOpen by remember { mutableStateOf(false) }
     val context = LocalContext.current
 
     Column(
@@ -543,9 +544,9 @@ private fun EarningsTab(history: List<CallHistoryEntry>) {
             Box(Modifier.align(Alignment.TopEnd).offset(x = 40.dp, y = (-60).dp).size(170.dp).blur(70.dp).clip(CircleShape).background(Color(0x59F59E0B)))
             Column(Modifier.padding(20.dp)) {
                 Text("Available to withdraw", fontSize = 11.5.sp, color = Color.White.copy(alpha = 0.75f))
-                Text(SampleShop.rupees(balance), fontSize = 30.sp, fontWeight = FontWeight.Bold, color = Color.White, modifier = Modifier.padding(top = 4.dp))
+                Text(com.vastutalks.app.data.repository.rupeesFromPaise(balance), fontSize = 30.sp, fontWeight = FontWeight.Bold, color = Color.White, modifier = Modifier.padding(top = 4.dp))
                 Text(
-                    "Consultations are free for clients right now. Payouts start once paid sessions go live.",
+                    "Your ${com.vastutalks.app.data.billing.Wallet.expertSharePercent}% share of every paid minute. Withdrawals reach your UPI within 2 working days (minimum ₹100).",
                     fontSize = 11.sp, color = Color.White.copy(alpha = 0.75f), lineHeight = 15.sp,
                     modifier = Modifier.padding(top = 4.dp, bottom = 16.dp)
                 )
@@ -553,37 +554,121 @@ private fun EarningsTab(history: List<CallHistoryEntry>) {
                     Modifier
                         .fillMaxWidth()
                         .height(46.dp)
-                        .alpha(if (balance > 0) 1f else 0.5f)
+                        .alpha(if (balance >= 10_000) 1f else 0.5f)
                         .clip(RoundedCornerShape(13.dp))
                         .background(PartnerGold)
                         .clickable {
-                            android.widget.Toast.makeText(context, "Nothing to withdraw yet", android.widget.Toast.LENGTH_SHORT).show()
+                            if (balance >= 10_000) withdrawOpen = true
+                            else android.widget.Toast.makeText(context, "You can withdraw once you’ve earned ₹100", android.widget.Toast.LENGTH_SHORT).show()
                         },
                     contentAlignment = Alignment.Center
-                ) { Text("Withdraw", fontSize = 13.5.sp, fontWeight = FontWeight.Bold, color = TextPrimary) }
+                ) {
+                    Text(
+                        if (earnings.upiId.isNotBlank()) "Withdraw to ${earnings.upiId}" else "Withdraw",
+                        fontSize = 13.5.sp, fontWeight = FontWeight.Bold, color = TextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis
+                    )
+                }
             }
         }
 
         WhiteCard(Modifier.padding(16.dp)) {
-            Text("This week", fontSize = 11.5.sp, color = Slate)
-            Text(SampleShop.rupees(weekTotal), fontSize = 20.sp, fontWeight = FontWeight.Bold, color = TextPrimary, modifier = Modifier.padding(top = 2.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("This week", fontSize = 11.5.sp, color = Slate)
+                    Text(com.vastutalks.app.data.repository.rupeesFromPaise(weekPaise), fontSize = 20.sp, fontWeight = FontWeight.Bold, color = TextPrimary, modifier = Modifier.padding(top = 2.dp))
+                }
+                if (lastWeekPaise > 0) {
+                    val change = ((weekPaise - lastWeekPaise) * 100 / lastWeekPaise).toInt()
+                    Pill(
+                        (if (change >= 0) "▲ " else "▼ ") + "${kotlin.math.abs(change)}% vs last week",
+                        if (change >= 0) Color(0xFFECFDF5) else Color(0xFFFEF2F2),
+                        if (change >= 0) Color(0xFF15803D) else Color(0xFFB91C1C)
+                    )
+                }
+            }
             WeekBars(week, todayIndex = ((System.currentTimeMillis() - weekStart) / DAY_MILLIS).toInt().coerceIn(0, 6))
         }
 
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            SmallFigure("Chat & audio", SampleShop.rupees(chat))
-            SmallFigure("Video", SampleShop.rupees(video))
+            SmallFigure("Paid sessions", earnings.entries.size.toString())
+            SmallFigure("Total earned", com.vastutalks.app.data.repository.rupeesFromPaise(earnings.entries.sumOf { it.paise }))
+        }
+
+        if (earnings.entries.isNotEmpty()) {
+            Text("Recent sessions", fontSize = 15.sp, fontWeight = FontWeight.Bold, color = TextPrimary, modifier = Modifier.padding(top = 4.dp))
+            WhiteCard(Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
+                earnings.entries.take(10).forEachIndexed { i, e ->
+                    if (i > 0) Box(Modifier.fillMaxWidth().height(1.dp).background(Color(0xFFF1F1F5)))
+                    Row(Modifier.padding(vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text(e.clientName.ifBlank { "Client" }, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = TextPrimary)
+                            Text("${dateLabel(e.atMillis)} · ${e.minutes} min", fontSize = 11.sp, color = Slate)
+                        }
+                        Text("+" + com.vastutalks.app.data.repository.rupeesFromPaise(e.paise), fontSize = 13.sp, fontWeight = FontWeight.Bold, color = Color(0xFF15803D))
+                    }
+                }
+            }
         }
 
         Text("Payouts", fontSize = 15.sp, fontWeight = FontWeight.Bold, color = TextPrimary, modifier = Modifier.padding(top = 4.dp))
         WhiteCard(Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
-            Row(Modifier.padding(vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.size(36.dp).clip(RoundedCornerShape(11.dp)).background(Color(0xFFF1F5F9)), contentAlignment = Alignment.Center) {
-                    Icon(Icons.Outlined.AccountBalance, null, tint = Color(0xFF475569), modifier = Modifier.size(18.dp))
+            if (earnings.payouts.isEmpty()) {
+                Row(Modifier.padding(vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Box(Modifier.size(36.dp).clip(RoundedCornerShape(11.dp)).background(Color(0xFFF1F5F9)), contentAlignment = Alignment.Center) {
+                        Icon(Icons.Outlined.AccountBalance, null, tint = Color(0xFF475569), modifier = Modifier.size(18.dp))
+                    }
+                    Text("No payouts yet", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, color = TextPrimary, modifier = Modifier.padding(start = 12.dp))
                 }
-                Text("No payouts yet", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, color = TextPrimary, modifier = Modifier.padding(start = 12.dp))
+            }
+            earnings.payouts.forEachIndexed { i, p ->
+                if (i > 0) Box(Modifier.fillMaxWidth().height(1.dp).background(Color(0xFFF1F1F5)))
+                Row(Modifier.padding(vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Box(Modifier.size(36.dp).clip(RoundedCornerShape(11.dp)).background(Color(0xFFF1F5F9)), contentAlignment = Alignment.Center) {
+                        Icon(Icons.Outlined.AccountBalance, null, tint = Color(0xFF475569), modifier = Modifier.size(18.dp))
+                    }
+                    Column(Modifier.weight(1f).padding(start = 12.dp)) {
+                        Text(com.vastutalks.app.data.repository.rupeesFromPaise(p.paise), fontSize = 13.sp, fontWeight = FontWeight.Bold, color = TextPrimary)
+                        Text("${dateLabel(p.atMillis)} · ${p.upiId}", fontSize = 11.sp, color = Slate, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    if (p.status == "paid") Pill("Paid", Color(0xFFECFDF5), Color(0xFF15803D))
+                    else Pill("Processing", Color(0xFFFFF7ED), Color(0xFFB45309))
+                }
             }
         }
+    }
+
+    if (withdrawOpen) {
+        var upi by remember { mutableStateOf(earnings.upiId) }
+        var sending by remember { mutableStateOf(false) }
+        var error by remember { mutableStateOf<String?>(null) }
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { if (!sending) withdrawOpen = false },
+            title = { Text("Withdraw ${com.vastutalks.app.data.repository.rupeesFromPaise(balance)}", fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("We’ll send it to this UPI ID within 2 working days.", fontSize = 13.sp, color = Slate)
+                    androidx.compose.material3.OutlinedTextField(
+                        value = upi, onValueChange = { upi = it.trim(); error = null },
+                        singleLine = true, placeholder = { Text("name@okbank") }, label = { Text("UPI ID") }
+                    )
+                    error?.let { Text(it, fontSize = 12.sp, color = Color(0xFFDC2626)) }
+                }
+            },
+            confirmButton = {
+                androidx.compose.material3.TextButton(enabled = !sending && upi.contains('@'), onClick = {
+                    sending = true
+                    scope.launch {
+                        val failure = com.vastutalks.app.data.repository.ExpertPayouts.request(upi)
+                        sending = false
+                        if (failure == null) {
+                            withdrawOpen = false
+                            android.widget.Toast.makeText(context, "Withdrawal requested", android.widget.Toast.LENGTH_SHORT).show()
+                        } else error = failure
+                    }
+                }) { Text(if (sending) "Sending…" else "Withdraw") }
+            },
+            dismissButton = { androidx.compose.material3.TextButton(enabled = !sending, onClick = { withdrawOpen = false }) { Text("Cancel") } }
+        )
     }
 }
 
@@ -713,6 +798,14 @@ private fun ProfileTab(
 
         WhiteCard(Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
             MenuRow("Edit profile details", divider = false, onClick = onEdit)
+            var hoursOpen by remember { mutableStateOf(false) }
+            val hoursLabel = me?.let { m ->
+                fun label(v: String) = v.split(":").takeIf { it.size == 2 }?.let { (h, mm) -> ExpertProfile.hourLabel(h.toIntOrNull() ?: 0, mm.toIntOrNull() ?: 0) }
+                val from = label(m.availableFrom); val to = label(m.availableTo)
+                if (from != null && to != null) "$from – $to" else null
+            }
+            MenuRow("Working hours" + (hoursLabel?.let { " · $it" } ?: " · not set"), divider = true, onClick = { hoursOpen = true })
+            if (hoursOpen && me != null) WorkingHoursDialog(me, onDismiss = { hoursOpen = false })
             MenuRow("Messages", divider = true, onClick = onOpenChats)
             MenuRow("Notifications", divider = true, onClick = onOpenNotifications)
         }
@@ -847,6 +940,7 @@ private fun RequestSheet(
             tokens.fetchOrCreateExpertToken(call.calleeUid, call.channelName).fold(
                 onSuccess = { token ->
                     accepted = call
+                    com.vastutalks.app.data.model.ExpertActiveCall.call = call
                     AgoraCallManager.joinChannelWithToken(context, call.channelName, token, isVideo)
                 },
                 onFailure = { e ->
@@ -904,7 +998,9 @@ private fun RequestSheet(
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 Chip(if (isVideo) "Video call" else "Audio call", dark = false)
-                Chip("Free consultation", dark = true)
+                val rate = com.vastutalks.app.data.billing.Wallet.expertRatePerMin
+                Chip("You earn " + com.vastutalks.app.data.repository.rupeesFromPaise(rate.toLong() * com.vastutalks.app.data.billing.Wallet.expertSharePercent) + "/min", dark = true)
+                if (call.sharedReport.isNotBlank()) Chip("Anayra report shared", dark = false)
             }
             error?.let { Text(it, color = Danger, fontSize = 12.sp) }
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -1137,4 +1233,46 @@ private fun dateLabel(millis: Long): String {
         today - DAY_MILLIS -> "Yesterday"
         else -> java.text.SimpleDateFormat("d MMM", java.util.Locale("en", "IN")).format(java.util.Date(millis))
     }
+}
+
+/** Usual working hours, so clients see "Offline · back 10 AM" instead of just "Offline". */
+@Composable
+private fun WorkingHoursDialog(me: ExpertProfile, onDismiss: () -> Unit) {
+    val scope = rememberCoroutineScope()
+    val context = LocalContext.current
+    var from by remember { mutableIntStateOf(me.availableFrom.substringBefore(':').toIntOrNull() ?: 10) }
+    var to by remember { mutableIntStateOf(me.availableTo.substringBefore(':').toIntOrNull() ?: 19) }
+    var saving by remember { mutableStateOf(false) }
+    @Composable
+    fun HourStepper(label: String, value: Int, onChange: (Int) -> Unit) {
+        Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(label, fontSize = 14.sp, color = Slate, modifier = Modifier.weight(1f))
+            Text("−", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = TextPrimary, modifier = Modifier.clip(CircleShape).clickable { onChange((value + 23) % 24) }.padding(horizontal = 12.dp, vertical = 4.dp))
+            Text(ExpertProfile.hourLabel(value, 0), fontSize = 15.sp, fontWeight = FontWeight.Bold, color = TextPrimary, modifier = Modifier.width(64.dp), textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+            Text("+", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = TextPrimary, modifier = Modifier.clip(CircleShape).clickable { onChange((value + 1) % 24) }.padding(horizontal = 12.dp, vertical = 4.dp))
+        }
+    }
+    androidx.compose.material3.AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Working hours", fontWeight = FontWeight.Bold) },
+        text = {
+            Column {
+                Text("Clients see when you’re usually back while you’re offline (India time).", fontSize = 13.sp, color = Slate, modifier = Modifier.padding(bottom = 8.dp))
+                HourStepper("From", from) { from = it }
+                HourStepper("To", to) { to = it }
+            }
+        },
+        confirmButton = {
+            androidx.compose.material3.TextButton(enabled = !saving, onClick = {
+                saving = true
+                scope.launch {
+                    val result = com.vastutalks.app.data.repository.UserRepository().updateAvailability("%02d:00".format(from), "%02d:00".format(to))
+                    saving = false
+                    if (result.isSuccess) onDismiss()
+                    else android.widget.Toast.makeText(context, "Couldn’t save. Try again.", android.widget.Toast.LENGTH_SHORT).show()
+                }
+            }) { Text(if (saving) "Saving…" else "Save") }
+        },
+        dismissButton = { androidx.compose.material3.TextButton(onClick = onDismiss) { Text("Cancel") } }
+    )
 }

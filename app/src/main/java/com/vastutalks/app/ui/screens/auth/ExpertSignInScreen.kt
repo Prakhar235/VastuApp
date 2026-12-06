@@ -72,8 +72,8 @@ private val Slate = Color(0xFF64748B)
 
 /**
  * The design's "Expert sign in" for the Partner app. Experts sign in with
- * the email and password they applied with (mobile OTP isn't set up in
- * Firebase yet, as on the user sign-in). A non-expert account is turned
+ * a code sent to their registered mobile, or the email and password they
+ * applied with. A non-expert account is turned
  * away with a pointer to the user sign-in.
  */
 @Composable
@@ -82,8 +82,13 @@ fun ExpertSignInScreen(
     onUserSignIn: () -> Unit,
     onApply: () -> Unit,
     onForgotPassword: () -> Unit,
-    authViewModel: AuthViewModel = viewModel()
+    authViewModel: AuthViewModel = viewModel(),
+    otp: PasswordResetViewModel = viewModel()
 ) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    var useOtp by remember { mutableStateOf(true) }
+    var mobile by remember { mutableStateOf("") }
+    var code by remember { mutableStateOf("") }
     var email by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
     var showPassword by remember { mutableStateOf(false) }
@@ -99,24 +104,30 @@ fun ExpertSignInScreen(
         }
     }
 
+    /** Signed in by either tab: only partner accounts get through. */
+    fun checkRole() {
+        checking = true
+        scope.launch {
+            val role = UserRepository().getCurrentUserRole().getOrNull()
+            checking = false
+            if (role == UserRole.VASTU_EXPERT) onSignedIn()
+            else {
+                FirebaseAuth.getInstance().signOut()
+                errorText = "This isn't a partner account. Use User sign in instead."
+            }
+        }
+    }
+    LaunchedEffect(otp.step) {
+        if (otp.step == PasswordResetViewModel.Step.NEW_PASSWORD) { otp.keepSignedIn(); checkRole() }
+    }
+
     fun signIn() {
         errorText = null
         if (email.isBlank() || password.isEmpty()) {
             errorText = "Enter your registered email and password"
             return
         }
-        authViewModel.signIn(email.trim(), password, onSuccess = {
-            checking = true
-            scope.launch {
-                val role = UserRepository().getCurrentUserRole().getOrNull()
-                checking = false
-                if (role == UserRole.VASTU_EXPERT) onSignedIn()
-                else {
-                    FirebaseAuth.getInstance().signOut()
-                    errorText = "This isn't a partner account. Use User sign in instead."
-                }
-            }
-        })
+        authViewModel.signIn(email.trim(), password, onSuccess = ::checkRole)
     }
 
     DarkScreenStatusBar()
@@ -138,7 +149,72 @@ fun ExpertSignInScreen(
                 .padding(start = 24.dp, end = 24.dp, top = 24.dp, bottom = 2.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            // Mobile OTP | Email tabs (the design's second tab is "Expert ID"; partners sign in with the email they applied with).
+            Row(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Color(0xFFF1F1F5)).padding(4.dp)
+            ) {
+                listOf(true to "Mobile OTP", false to "Email").forEach { (isOtp, label) ->
+                    val on = useOtp == isOtp
+                    Box(
+                        Modifier
+                            .weight(1f)
+                            .height(38.dp)
+                            .clip(RoundedCornerShape(9.dp))
+                            .background(if (on) Color.White else Color.Transparent)
+                            .clickable { useOtp = isOtp; errorText = null },
+                        contentAlignment = Alignment.Center
+                    ) { Text(label, fontSize = 13.sp, fontWeight = if (on) FontWeight.Bold else FontWeight.Medium, color = if (on) TextPrimary else Slate) }
+                }
+            }
+            if (useOtp) Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                val sent = otp.step == PasswordResetViewModel.Step.CODE
+                fun send() {
+                    val activity = context.findActivityForOtp() ?: return
+                    code = ""; errorText = null
+                    otp.sendCode(activity, mobile)
+                }
+                FieldLabel("Registered mobile number")
+                Box {
+                    VastuTextField(
+                        value = mobile,
+                        onValueChange = { if (!sent) { mobile = it.filter { c -> c.isDigit() || c == ' ' || c == '+' }.take(16); otp.clearError() } },
+                        placeholder = "98765 43210",
+                        leadingIcon = null,
+                        keyboardType = KeyboardType.Phone
+                    )
+                    if (sent) Text(
+                        "Edit", color = VastuPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.align(Alignment.CenterEnd).padding(end = 14.dp).clickable { code = ""; otp.editNumber() }
+                    )
+                }
+                if (sent) {
+                    OtpBoxes(code = code, onChange = {
+                        code = it; otp.clearError()
+                        if (it.length == 6 && !otp.busy) otp.verifyCode(it)
+                    })
+                    Row(Modifier.fillMaxWidth()) {
+                        Text("Code sent to ${otp.phone}", fontSize = 12.sp, color = Slate, modifier = Modifier.weight(1f))
+                        Text("Resend", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = VastuPrimary, modifier = Modifier.clickable(enabled = !otp.busy, onClick = ::send))
+                    }
+                }
+                (otp.error ?: errorText)?.let { Text(it, color = Danger, fontSize = 12.sp) }
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .height(50.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(PartnerInk)
+                        .clickable(enabled = !otp.busy && !checking) {
+                            if (!sent) send()
+                            else if (code.length == 6) otp.verifyCode(code)
+                            else errorText = "Enter the 6-digit OTP"
+                        },
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (otp.busy || checking) CircularProgressIndicator(color = Color.White, strokeWidth = 2.dp, modifier = Modifier.size(20.dp))
+                    else Text(if (sent) "Verify & sign in" else "Get OTP", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                }
+            } else Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 FieldLabel("Registered email")
                 VastuTextField(value = email, onValueChange = { email = it }, placeholder = "you@example.com", leadingIcon = null, keyboardType = KeyboardType.Email)
                 FieldLabel("Password")
@@ -303,4 +379,10 @@ private fun HeroChip(icon: ImageVector, text: String) {
         Spacer(Modifier.width(5.dp))
         Text(text, color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Medium)
     }
+}
+
+private tailrec fun android.content.Context.findActivityForOtp(): android.app.Activity? = when (this) {
+    is android.app.Activity -> this
+    is android.content.ContextWrapper -> baseContext.findActivityForOtp()
+    else -> null
 }

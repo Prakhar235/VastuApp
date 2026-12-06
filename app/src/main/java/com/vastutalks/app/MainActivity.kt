@@ -46,6 +46,12 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             VastuTalksTheme {
+                // Results of Google Play top-ups, wherever the user is.
+                androidx.compose.runtime.LaunchedEffect(Unit) {
+                    com.vastutalks.app.data.billing.PlayBilling.messages.collect {
+                        android.widget.Toast.makeText(this@MainActivity, it, android.widget.Toast.LENGTH_LONG).show()
+                    }
+                }
                 VastuNavGraph(
                     initialCallDeepLink = deepLink,
                     initialPostId = intent.getStringExtra(EXTRA_OPEN_POST_ID),

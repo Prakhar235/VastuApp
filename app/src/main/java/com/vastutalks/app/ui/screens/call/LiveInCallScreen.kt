@@ -1,5 +1,6 @@
 package com.vastutalks.app.ui.screens.call
 
+import androidx.compose.material.icons.filled.Description
 import androidx.compose.foundation.border
 import android.Manifest
 import android.content.pm.PackageManager
@@ -24,6 +25,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.ui.draw.shadow
 import androidx.compose.material.icons.filled.VolumeOff
 import androidx.compose.material.icons.outlined.AccountBalanceWallet
+import androidx.compose.material.icons.outlined.WifiOff
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.filled.CallEnd
 import androidx.compose.material.icons.filled.Cameraswitch
@@ -85,12 +87,9 @@ private const val REMOTE_JOIN_TIMEOUT_MILLIS = 30_000L
 
 /**
  * In-call UI for the real signaling flow (LiveCallingScreen /
- * IncomingCallScreen). Cost and wallet balance here are simulated
- * from the same hardcoded per-expert rate used on Home/Profile — real
- * experts don't have actual billing set up, and there's no real
- * wallet backend yet, so this resets every call rather than
- * persisting anywhere. See README for what a real implementation
- * would need (ledger writes, server-authoritative balance, etc).
+ * IncomingCallScreen). The caller is billed per minute by the server
+ * (billingTick) once the expert has joined: free minutes first, then the
+ * expert rate from their wallet. The call ends if the wallet runs out.
  */
 @Composable
 fun LiveInCallScreen(
@@ -101,9 +100,6 @@ fun LiveInCallScreen(
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
     val expertUid = remember(channelName) { channelName.removePrefix("expert-") }
-    val extras = remember(expertUid) { expertDisplayExtrasFor(expertUid) }
-    val ratePerMinute = extras.pricePerSession / 60.0
-    val startingWalletBalance = com.vastutalks.app.data.model.SampleShop.balance.toDouble()
 
     // channelName encodes the expert's own uid ("expert-<uid>"), so
     // comparing it to the signed-in user tells us which side of the
@@ -167,9 +163,11 @@ fun LiveInCallScreen(
     // instead of sitting in an empty call. Same if they never join.
     val remoteLeft by AgoraCallManager.remoteLeft.collectAsState()
     var callEnded by remember { mutableStateOf(false) }
+    var onCallEnding: () -> Unit = {}
     fun endCall() {
         if (callEnded) return
         callEnded = true
+        onCallEnding()
         onEndCall(elapsedSeconds, startTimeMillis)
     }
     LaunchedEffect(remoteLeft) {
@@ -178,6 +176,52 @@ fun LiveInCallScreen(
             endCall()
         }
     }
+    // Only the caller pays, and only once the expert is actually in the call.
+    val paid = com.vastutalks.app.data.billing.rememberPaidSession(
+        kind = com.vastutalks.app.data.billing.PaidKind.EXPERT,
+        targetId = expertUid,
+        label = "Call with $peerName",
+        // `expert` is only found when the person called really is an expert (not, say, an expert calling a client back).
+        active = !isExpertOnThisDevice && expert != null && remoteUid != null && !callEnded
+    )
+    // Out of money: hang up the media now and show the design's "Call Disconnected" card.
+    var disconnected by remember { mutableStateOf(false) }
+    LaunchedEffect(paid.outOfBalance) {
+        if (paid.outOfBalance) {
+            AgoraCallManager.leaveAndRelease()
+            disconnected = true
+        }
+    }
+    var lowDismissed by remember { mutableStateOf(false) }
+    var addMoneyOpen by remember { mutableStateOf(false) }
+    val poorNetwork by AgoraCallManager.poorNetwork.collectAsState()
+    // A paid call with a real expert gets the rating sheet once it's over.
+    fun queueRating() {
+        if (isExpertOnThisDevice || expert == null || paid.minutes < 1) return
+        com.vastutalks.app.ui.components.PendingRating.request = com.vastutalks.app.ui.components.RatingRequest(
+            sessionId = paid.sessionId,
+            expertName = peerName,
+            video = true,
+            durationSeconds = elapsedSeconds,
+            cost = paid.sessionCost,
+            callId = com.vastutalks.app.data.model.ActiveCall.callId
+        )
+    }
+    // The expert gets "Session complete" with what they earned and a box for remedy notes.
+    val expertCall = remember { com.vastutalks.app.data.model.ExpertActiveCall.call?.takeIf { it.channelName == channelName } }
+    fun queueExpertSummary() {
+        if (!isExpertOnThisDevice || remoteUid == null && elapsedSeconds < 30) return
+        val minutes = (elapsedSeconds + 59) / 60
+        com.vastutalks.app.ui.components.PendingExpertSummary.request = com.vastutalks.app.ui.components.ExpertSummaryRequest(
+            callId = expertCall?.callId.orEmpty(),
+            clientName = peerName,
+            durationSeconds = elapsedSeconds,
+            earnedPaise = minutes.toLong() * com.vastutalks.app.data.billing.Wallet.expertRatePerMin * com.vastutalks.app.data.billing.Wallet.expertSharePercent
+        )
+        com.vastutalks.app.data.model.ExpertActiveCall.call = null
+    }
+    var showSharedReport by remember { mutableStateOf(false) }
+    onCallEnding = { queueRating(); queueExpertSummary() }
     LaunchedEffect(remoteUid) {
         if (remoteUid == null && !remoteLeft) {
             delay(REMOTE_JOIN_TIMEOUT_MILLIS)
@@ -200,8 +244,6 @@ fun LiveInCallScreen(
     val minutes = elapsedSeconds / 60
     val seconds = elapsedSeconds % 60
     val timerLabel = "%d:%02d".format(minutes, seconds)
-    val cost = (elapsedSeconds / 60.0) * ratePerMinute
-    val remainingBalance = (startingWalletBalance - cost).coerceAtLeast(0.0)
 
     val showRealRemoteVideo = remoteUid != null && isRemoteVideoOn
 
@@ -212,7 +254,7 @@ fun LiveInCallScreen(
             .background(com.vastutalks.app.ui.theme.ExpertCallGradient)
     ) {
         Column(modifier = Modifier.fillMaxSize().navigationBarsPadding()) {
-            // Top bar: timer, live cost, wallet balance (sample wallet; calls are free for now).
+            // Top bar: timer, what this call has cost so far, wallet balance (caller only).
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -225,21 +267,43 @@ fun LiveInCallScreen(
                     Icon(Icons.Outlined.Schedule, null, tint = Color.White, modifier = Modifier.size(16.dp))
                     Text(" " + "%02d:%02d".format(minutes, seconds), color = Color.White, fontWeight = FontWeight.Bold, fontSize = 14.sp)
                 }
-                Box(Modifier.size(8.dp))
-                TopPill {
-                    Text("Cost: ", color = Color.White.copy(alpha = 0.8f), fontSize = 10.5.sp)
-                    Text(if (CallPricing.PAID_CALLS) "₹%.2f".format(cost) else "Free", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 12.25.sp)
+                if (!isExpertOnThisDevice) {
+                    Box(Modifier.size(8.dp))
+                    TopPill {
+                        Text("Cost: ", color = Color.White.copy(alpha = 0.8f), fontSize = 10.5.sp)
+                        Text(
+                            if (paid.sessionCost == 0 && paid.isFree) "Free · %d:%02d".format(paid.freeLeftSeconds / 60, paid.freeLeftSeconds % 60)
+                            else "₹${paid.sessionCost} · ₹${paid.ratePerMin}/min",
+                            color = Color.White, fontWeight = FontWeight.Bold, fontSize = 12.25.sp
+                        )
+                    }
                 }
                 Box(modifier = Modifier.weight(1f))
-                TopPill {
-                    Icon(Icons.Outlined.AccountBalanceWallet, null, tint = Color.White, modifier = Modifier.size(16.dp))
-                    Text(
-                        " " + if (CallPricing.PAID_CALLS) "₹%.2f".format(remainingBalance) else "₹%.2f".format(com.vastutalks.app.data.model.SampleShop.balance.toDouble()),
-                        color = Color.White, fontWeight = FontWeight.Bold, fontSize = 14.sp
-                    )
+                if (!isExpertOnThisDevice) {
+                    TopPill {
+                        Icon(Icons.Outlined.AccountBalanceWallet, null, tint = Color.White, modifier = Modifier.size(16.dp))
+                        Text(" " + com.vastutalks.app.data.model.SampleShop.balanceText, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                    }
                 }
             }
             Box(Modifier.fillMaxWidth().height(1.dp).background(Color.White.copy(alpha = 0.1f)))
+            if (poorNetwork && remoteUid != null) {
+                Row(
+                    Modifier
+                        .padding(start = 21.dp, end = 21.dp, top = 10.dp)
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(Color.Black.copy(alpha = 0.45f))
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(Icons.Outlined.WifiOff, null, tint = Color(0xFFFFE58A), modifier = Modifier.size(16.dp))
+                    Text(
+                        "  Weak network · video paused, audio continues." + if (isExpertOnThisDevice) "" else " You’re billed only for connected time.",
+                        color = Color(0xFFFFE58A), fontSize = 12.sp
+                    )
+                }
+            }
 
             // The other person: their video, or their photo, on a rounded stage.
             Box(
@@ -268,7 +332,7 @@ fun LiveInCallScreen(
                             }
                             if (remoteUid == null) {
                                 Text(
-                                    text = "Connecting...",
+                                    text = if (isExpertOnThisDevice) "Connecting…" else "Connecting… You’re not charged until the call connects.",
                                     color = Color.White.copy(alpha = 0.8f),
                                     fontSize = 12.25.sp, textAlign = TextAlign.Center,
                                     modifier = Modifier.padding(top = 14.dp)
@@ -349,6 +413,9 @@ fun LiveInCallScreen(
                 }
                 SmallCallButton(if (isSpeakerOn) Icons.Filled.VolumeUp else Icons.Filled.VolumeOff, if (isSpeakerOn) "Speaker off" else "Speaker on") { isSpeakerOn = !isSpeakerOn }
                 if (isExpertOnThisDevice) SmallCallButton(Icons.Filled.Draw, "Sketch") { showDrawingCanvas = true }
+                if (isExpertOnThisDevice && !expertCall?.sharedReport.isNullOrBlank()) {
+                    SmallCallButton(Icons.Filled.Description, "Client’s Anayra report") { showSharedReport = true }
+                }
             }
         }
 
@@ -364,6 +431,22 @@ fun LiveInCallScreen(
                 avatarUrl = "",
                 onClose = { showDrawingCanvas = false }
             )
+        }
+
+        if (!isExpertOnThisDevice && paid.lowBalance && !lowDismissed && !disconnected) {
+            com.vastutalks.app.ui.components.LowBalanceBanner(
+                text = "Your balance is running low. Add credits to continue this call.",
+                onAddCredits = { addMoneyOpen = true },
+                onDismiss = { lowDismissed = true },
+                modifier = Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 70.dp)
+            )
+        }
+        if (addMoneyOpen) com.vastutalks.app.ui.components.AddMoneySheet(onDismiss = { addMoneyOpen = false; lowDismissed = true })
+        if (showSharedReport && expertCall != null) {
+            com.vastutalks.app.ui.components.SharedReportSheet(expertCall.callerName, expertCall.sharedReport, onDismiss = { showSharedReport = false })
+        }
+        if (disconnected) {
+            com.vastutalks.app.ui.components.SessionEndedDialog(call = true, durationSeconds = elapsedSeconds, cost = paid.sessionCost, onBack = { endCall() })
         }
     }
 }

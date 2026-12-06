@@ -7,6 +7,45 @@ service cloud.firestore {
       allow read, write: if request.auth != null && request.auth.uid == userId;
     }
 
+    // Wallet balance, free minutes used today and transactions. Only Cloud
+    // Functions (verifyPlayPurchase, billingTick) change them; the user can
+    // only read their own. billingSessions/ and playPurchases/ are
+    // server-only, so no rule opens them.
+    match /wallets/{userId} {
+      allow read: if request.auth != null && request.auth.uid == userId;
+      match /transactions/{txnId} {
+        allow read: if request.auth != null && request.auth.uid == userId;
+      }
+    }
+
+    // An expert's earnings (credited by billingTick) and payout requests (requestPayout): theirs to read, server-written.
+    match /expertEarnings/{expertUid} {
+      allow read: if request.auth != null && request.auth.uid == expertUid;
+      match /entries/{entryId} {
+        allow read: if request.auth != null && request.auth.uid == expertUid;
+      }
+    }
+    match /payoutRequests/{payoutId} {
+      allow read: if request.auth != null && request.auth.uid == resource.data.expertUid;
+    }
+
+    // Ratings per expert, written only by the rateSession function.
+    match /expertStats/{expertUid} {
+      allow read: if request.auth != null;
+    }
+
+    // "Report this answer" on Anayra's replies: users can file one, only the team (console) reads them.
+    match /answerReports/{reportId} {
+      allow create: if request.auth != null && request.auth.uid == request.resource.data.uid
+        && request.resource.data.reason is string && request.resource.data.answer is string
+        && request.resource.data.answer.size() < 6000 && request.resource.data.note.size() < 1000;
+    }
+
+    // Per-minute rates and free minutes, shown in the app; edited in the console.
+    match /config/billing {
+      allow read: if request.auth != null;
+    }
+
     // Each user's own call history subcollection.
     match /users/{userId}/callHistory/{callId} {
       allow read, write: if request.auth != null && request.auth.uid == userId;

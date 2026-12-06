@@ -54,7 +54,14 @@ class AgentChatStore(context: Context) {
                 image = m.optString("image").takeIf { it.isNotBlank() }
                     ?.let { BitmapFactory.decodeFile(File(dir, it).path)?.asImageBitmap() },
                 hasReport = m.optBoolean("report"),
-                time = m.optLong("time", 0L)
+                time = m.optLong("time", 0L),
+                sources = m.optJSONArray("sources")?.let { a -> (0 until a.length()).map { a.optString(it) }.filter { it.isNotBlank() } }.orEmpty(),
+                links = m.optJSONArray("links")?.let { a ->
+                    (0 until a.length()).mapNotNull { a.optJSONObject(it) }
+                        .map { com.vastutalks.app.ui.components.WebLink(it.optString("title"), it.optString("url")) }
+                        .filter { it.url.isNotBlank() }
+                }.orEmpty(),
+                question = m.optString("question")
             )
         }
         val markable = (0 until json.optInt("markableCount")).mapNotNull { i ->
@@ -88,6 +95,9 @@ class AgentChatStore(context: Context) {
                             .put("image", imageName ?: "")
                             .put("report", m.hasReport)
                             .put("time", m.time)
+                            .put("sources", JSONArray(m.sources))
+                            .put("question", m.question)
+                            .put("links", JSONArray().apply { m.links.forEach { put(JSONObject().put("title", it.title).put("url", it.url)) } })
                     )
                 }
                 val json = JSONObject().put("messages", list).put("history", history).put("markableCount", markableCount)
@@ -145,6 +155,26 @@ class AgentChatStore(context: Context) {
         }
         RoomScanHandoff.Scan(walls, RoomAnalysis.parse(json.getJSONObject("analysis").toString(), walls.size))
     }.onFailure { Log.w(TAG, "Couldn't load the room report", it) }.getOrNull()
+
+    /**
+     * What "Share my Anayra report" sends an expert: the latest room scan
+     * report as text, or else the last few questions and answers with
+     * Anayra. Null when there's nothing yet. Call off the main thread.
+     */
+    fun sharedSummary(): String? = runCatching {
+        val latestReport = dir.listFiles()?.filter { it.isDirectory && it.name.startsWith("report_") }
+            ?.maxByOrNull { it.name.removePrefix("report_").toIntOrNull() ?: -1 }
+        if (latestReport != null) {
+            val json = JSONObject(File(latestReport, "report.json").readText())
+            val walls = json.getJSONArray("walls").length()
+            return@runCatching "Anayra home scan\n" + RoomAnalysis.parse(json.getJSONObject("analysis").toString(), walls).asText()
+        }
+        val messages = load()?.messages.orEmpty().filter { it.text.isNotBlank() && !it.text.startsWith("…") }
+        if (messages.size < 2) return@runCatching null
+        "Recent chat with Anayra\n" + messages.takeLast(6).joinToString("\n") {
+            (if (it.sender == com.vastutalks.app.ui.components.ChatSender.USER) "Client: " else "Anayra: ") + it.text.replace("**", "").take(400)
+        }
+    }.getOrNull()
 
     /** Deletes the saved chat, for a fresh start. */
     fun clear() {

@@ -15,8 +15,8 @@ android {
         applicationId = "com.vastutalks.app"
         minSdk = 24
         targetSdk = 36
-        versionCode = 8
-        versionName = "1.7"
+        versionCode = 11
+        versionName = "1.10"
 
         // Demo-call AI agent key, read from local.properties (gitignored).
         // NOTE: anything in BuildConfig ships inside the APK and can be
@@ -94,6 +94,9 @@ dependencies {
     implementation("com.google.firebase:firebase-firestore-ktx")
     implementation("com.google.firebase:firebase-functions-ktx")
     implementation("com.google.firebase:firebase-messaging-ktx")
+
+    // Google Play Billing — wallet top-ups (data/billing/PlayBilling.kt)
+    implementation("com.android.billingclient:billing-ktx:8.0.0")
 
     // CameraX — in-app viewfinder for the guided room scan (compass overlay on the live camera)
     implementation("androidx.camera:camera-camera2:1.5.0")

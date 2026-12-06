@@ -25,8 +25,9 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ChevronLeft
-import androidx.compose.material.icons.outlined.Email
-import androidx.compose.material.icons.outlined.MarkEmailRead
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.PhoneAndroid
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -58,17 +59,29 @@ import com.vastutalks.app.ui.theme.VastuIndigo
 import com.vastutalks.app.ui.theme.VastuPrimary
 
 /**
- * The design's Forgot Password screen. Firebase resets a password through
- * a link it emails (there's no code to type in the app), so after the
- * email step this shows "Check your email" instead of the design's
- * OTP and new-password steps.
+ * The design's Forgot Password screen, with the code sent by SMS to the
+ * registered mobile (see [PasswordResetViewModel]): mobile number → 6-digit
+ * code → new password → "All Set!".
  */
 @Composable
-fun ForgotPasswordScreen(onBack: () -> Unit, authViewModel: AuthViewModel = viewModel()) {
-    var email by remember { mutableStateOf("") }
-    var sent by remember { mutableStateOf(false) }
-    var error by remember { mutableStateOf<String?>(null) }
-    var sending by remember { mutableStateOf(false) }
+fun ForgotPasswordScreen(onBack: () -> Unit, vm: PasswordResetViewModel = viewModel()) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    var mobile by remember { mutableStateOf("") }
+    var code by remember { mutableStateOf("") }
+    var password by remember { mutableStateOf("") }
+    var confirm by remember { mutableStateOf("") }
+    val step = vm.step
+    val (title, sub) = when (step) {
+        PasswordResetViewModel.Step.PHONE -> "Forgot Password" to "Enter your registered mobile number to receive a code"
+        PasswordResetViewModel.Step.CODE -> "Verify OTP" to "Enter the code sent to ${vm.phone}"
+        PasswordResetViewModel.Step.NEW_PASSWORD -> "New Password" to "Create a new secure password"
+        PasswordResetViewModel.Step.DONE -> "All Set!" to "Your password has been reset"
+    }
+    fun sendCode() {
+        val activity = context.findActivityForReset() ?: return
+        code = ""
+        vm.sendCode(activity, mobile)
+    }
 
     DarkScreenStatusBar()
     Box(
@@ -76,7 +89,6 @@ fun ForgotPasswordScreen(onBack: () -> Unit, authViewModel: AuthViewModel = view
             .fillMaxSize()
             .background(Brush.linearGradient(listOf(Color(0xFF4F46E5), Color(0xFF9333EA), Color(0xFFDB2777))))
     ) {
-        // Soft glows (radial gradients stand in for the design's blurred circles).
         Box(Modifier.align(Alignment.TopEnd).offset(x = 110.dp, y = 30.dp).size(320.dp).background(Brush.radialGradient(listOf(Color(0x4DC084FC), Color.Transparent))))
         Box(Modifier.align(Alignment.BottomStart).offset(x = (-110).dp, y = (-30).dp).size(380.dp).background(Brush.radialGradient(listOf(Color(0x33F472B6), Color.Transparent))))
 
@@ -87,7 +99,7 @@ fun ForgotPasswordScreen(onBack: () -> Unit, authViewModel: AuthViewModel = view
                     .background(Color.White.copy(alpha = 0.05f))
                     .padding(start = 21.dp, end = 21.dp, top = 28.dp, bottom = 14.dp)
             ) {
-                if (!sent) {
+                if (step != PasswordResetViewModel.Step.DONE) {
                     Row(
                         Modifier.padding(bottom = 21.dp).clickable(onClick = onBack),
                         verticalAlignment = Alignment.CenterVertically
@@ -96,11 +108,8 @@ fun ForgotPasswordScreen(onBack: () -> Unit, authViewModel: AuthViewModel = view
                         Text(" Back", color = Color.White.copy(alpha = 0.9f), fontSize = 12.25.sp)
                     }
                 }
-                Text(if (sent) "Check your email" else "Forgot Password", color = Color.White, fontSize = 26.25.sp, fontWeight = FontWeight.SemiBold)
-                Text(
-                    if (sent) "We've sent you a link to reset your password" else "Enter your email to receive a reset link",
-                    color = Color.White.copy(alpha = 0.8f), fontSize = 12.25.sp, modifier = Modifier.padding(top = 7.dp)
-                )
+                Text(title, color = Color.White, fontSize = 26.25.sp, fontWeight = FontWeight.SemiBold)
+                Text(sub, color = Color.White.copy(alpha = 0.8f), fontSize = 12.25.sp, modifier = Modifier.padding(top = 7.dp))
             }
 
             Column(
@@ -113,65 +122,113 @@ fun ForgotPasswordScreen(onBack: () -> Unit, authViewModel: AuthViewModel = view
                     .padding(21.dp),
                 verticalArrangement = Arrangement.spacedBy(21.dp)
             ) {
-                if (!sent) {
-                    Column {
-                        Text("Email", fontSize = 12.25.sp, fontWeight = FontWeight.Medium, color = TextPrimary, modifier = Modifier.padding(bottom = 7.dp))
-                        Row(
-                            Modifier
-                                .fillMaxWidth()
-                                .shadow(1.dp, RoundedCornerShape(14.dp))
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(Color(0xFFF9FAFB))
-                                .padding(horizontal = 14.dp, vertical = 12.25.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(Icons.Outlined.Email, null, tint = TextSecondary, modifier = Modifier.size(18.dp))
-                            Box(Modifier.weight(1f).padding(start = 10.dp)) {
-                                if (email.isEmpty()) Text("you@example.com", color = Color(0xFFA0AEC0), fontSize = 12.25.sp)
-                                BasicTextField(
-                                    value = email,
-                                    onValueChange = { email = it.trim(); error = null },
-                                    singleLine = true,
-                                    textStyle = TextStyle(fontSize = 12.25.sp, color = TextPrimary, fontFamily = Poppins),
-                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
-                                    cursorBrush = SolidColor(VastuPrimary),
-                                    modifier = Modifier.fillMaxWidth().keepAboveKeyboard(spaceBelow = 96.dp)
-                                )
-                            }
+                when (step) {
+                    PasswordResetViewModel.Step.PHONE -> {
+                        ResetField("Mobile Number", mobile, "98765 43210", Icons.Outlined.PhoneAndroid, KeyboardType.Phone, password = false) {
+                            mobile = it.filter { c -> c.isDigit() || c == '+' || c == ' ' }.take(16); vm.clearError()
                         }
-                        error?.let { Text(it, color = Danger, fontSize = 11.sp, modifier = Modifier.padding(top = 6.dp, start = 3.5.dp)) }
+                        vm.error?.let { ErrorText(it) }
+                        GradientCta(if (vm.busy) null else "Send Code", enabled = normalizeIndianPhone(mobile) != null, onClick = ::sendCode)
                     }
-                    GradientCta(if (sending) null else "Send Reset Link", enabled = email.contains('@')) {
-                        sending = true
-                        authViewModel.requestPasswordReset(email) { ok, message ->
-                            sending = false
-                            if (ok) sent = true else error = message
+                    PasswordResetViewModel.Step.CODE -> {
+                        Column {
+                            Text("Verification Code", fontSize = 12.25.sp, fontWeight = FontWeight.Medium, color = TextPrimary, modifier = Modifier.padding(bottom = 7.dp))
+                            OtpBoxes(code = code, onChange = {
+                                code = it; vm.clearError()
+                                if (it.length == 6 && !vm.busy) vm.verifyCode(it)
+                            })
+                            vm.error?.let { ErrorText(it) }
                         }
-                    }
-                } else {
-                    Column(Modifier.fillMaxWidth().padding(7.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                        Box(
-                            Modifier
-                                .size(84.dp)
-                                .shadow(10.dp, CircleShape, spotColor = Color(0x4D51CF66))
-                                .clip(CircleShape)
-                                .background(Brush.linearGradient(listOf(Color(0xFF51CF66), Color(0xFF22C55E)))),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(Icons.Outlined.MarkEmailRead, null, tint = Color.White, modifier = Modifier.size(44.dp))
-                        }
-                        Text("Reset link sent", fontSize = 21.sp, fontWeight = FontWeight.SemiBold, color = TextPrimary, modifier = Modifier.padding(top = 21.dp))
+                        GradientCta(if (vm.busy) null else "Verify Code", enabled = code.length == 6) { vm.verifyCode(code) }
                         Text(
-                            "Open the email we sent to $email and follow the link to create a new password, then sign in.",
-                            color = TextSecondary, fontSize = 12.25.sp, textAlign = TextAlign.Center,
-                            modifier = Modifier.padding(top = 10.5.dp, bottom = 28.dp).widthIn(max = 280.dp)
+                            "Resend Code", color = VastuPrimary, fontSize = 12.25.sp, fontWeight = FontWeight.Medium, textAlign = TextAlign.Center,
+                            modifier = Modifier.fillMaxWidth().clickable(enabled = !vm.busy, onClick = ::sendCode)
                         )
-                        GradientCta("Back to Sign In", enabled = true, onClick = onBack)
+                    }
+                    PasswordResetViewModel.Step.NEW_PASSWORD -> {
+                        ResetField("New Password", password, "••••••••", Icons.Outlined.Lock, KeyboardType.Password, password = true) { password = it; vm.clearError() }
+                        Column {
+                            ResetField("Confirm Password", confirm, "••••••••", Icons.Outlined.Lock, KeyboardType.Password, password = true) { confirm = it; vm.clearError() }
+                            if (confirm.isNotEmpty() && confirm != password) ErrorText("Passwords do not match")
+                            else vm.error?.let { ErrorText(it) }
+                        }
+                        GradientCta(if (vm.busy) null else "Reset Password", enabled = password.isNotEmpty() && password == confirm) { vm.setPassword(password, confirm) }
+                    }
+                    PasswordResetViewModel.Step.DONE -> {
+                        Column(Modifier.fillMaxWidth().padding(7.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                            Box(
+                                Modifier
+                                    .size(84.dp)
+                                    .shadow(10.dp, CircleShape, spotColor = Color(0x4D51CF66))
+                                    .clip(CircleShape)
+                                    .background(Brush.linearGradient(listOf(Color(0xFF51CF66), Color(0xFF22C55E)))),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(Icons.Filled.Check, null, tint = Color.White, modifier = Modifier.size(44.dp))
+                            }
+                            Text("Password Reset", fontSize = 21.sp, fontWeight = FontWeight.SemiBold, color = TextPrimary, modifier = Modifier.padding(top = 21.dp))
+                            Text(
+                                "Your password has been successfully reset. Sign in with your new password.",
+                                color = TextSecondary, fontSize = 12.25.sp, textAlign = TextAlign.Center,
+                                modifier = Modifier.padding(top = 10.5.dp, bottom = 28.dp).widthIn(max = 280.dp)
+                            )
+                            GradientCta("Back to Sign In", enabled = true, onClick = onBack)
+                        }
                     }
                 }
             }
         }
     }
+}
+
+@Composable
+private fun ErrorText(text: String) {
+    Text(text, color = Color(0xFFC53030), fontSize = 12.sp, modifier = Modifier.padding(top = 6.dp, start = 3.5.dp))
+}
+
+@Composable
+private fun ResetField(
+    label: String,
+    value: String,
+    placeholder: String,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    keyboard: KeyboardType,
+    password: Boolean,
+    onChange: (String) -> Unit
+) {
+    Column {
+        Text(label, fontSize = 12.25.sp, fontWeight = FontWeight.Medium, color = TextPrimary, modifier = Modifier.padding(bottom = 7.dp))
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .shadow(1.dp, RoundedCornerShape(14.dp))
+                .clip(RoundedCornerShape(14.dp))
+                .background(Color(0xFFF9FAFB))
+                .padding(horizontal = 14.dp, vertical = 12.25.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(icon, null, tint = TextSecondary, modifier = Modifier.size(18.dp))
+            Box(Modifier.weight(1f).padding(start = 10.dp)) {
+                if (value.isEmpty()) Text(placeholder, color = Color(0xFFA0AEC0), fontSize = 12.25.sp)
+                BasicTextField(
+                    value = value,
+                    onValueChange = onChange,
+                    singleLine = true,
+                    textStyle = TextStyle(fontSize = 12.25.sp, color = TextPrimary, fontFamily = Poppins),
+                    keyboardOptions = KeyboardOptions(keyboardType = keyboard),
+                    visualTransformation = if (password) androidx.compose.ui.text.input.PasswordVisualTransformation() else androidx.compose.ui.text.input.VisualTransformation.None,
+                    cursorBrush = SolidColor(VastuPrimary),
+                    modifier = Modifier.fillMaxWidth().keepAboveKeyboard(spaceBelow = 96.dp)
+                )
+            }
+        }
+    }
+}
+
+private tailrec fun android.content.Context.findActivityForReset(): android.app.Activity? = when (this) {
+    is android.app.Activity -> this
+    is android.content.ContextWrapper -> baseContext.findActivityForReset()
+    else -> null
 }
 
 @Composable

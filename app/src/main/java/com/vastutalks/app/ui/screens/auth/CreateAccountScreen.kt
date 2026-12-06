@@ -67,6 +67,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -107,6 +108,21 @@ fun CreateAccountScreen(
     var bio by remember { mutableStateOf("") }
 
     val uiState by authViewModel.uiState.collectAsState()
+    val phoneStep by authViewModel.phoneStep.collectAsState()
+    val phoneError by authViewModel.phoneError.collectAsState()
+    /** Account made; waiting on the emailed verification link. */
+    var awaitingEmail by remember { mutableStateOf(false) }
+    // Leaving sign-up half-way must not leave a phone-only session behind.
+    val leave = {
+        if (!awaitingEmail) authViewModel.resetPhone()
+        onBack()
+    }
+    androidx.activity.compose.BackHandler(enabled = !awaitingEmail) { leave() }
+    // On the verify-email step, Back is "Use another account" (they can sign in and verify later).
+    androidx.activity.compose.BackHandler(enabled = awaitingEmail) {
+        authViewModel.signOut()
+        onBack()
+    }
 
     var errorText by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(uiState.errorMessage) {
@@ -125,7 +141,7 @@ fun CreateAccountScreen(
         if (isExpert && photo == null) add("profile photo")
         if (fullName.isBlank()) add("name")
         if (!email.contains('@')) add("email")
-        if (mobile.filter(Char::isDigit).length < 10) add("10-digit mobile number")
+        if (phoneStep !is PhoneStep.Verified) add("verified mobile number")
         if (isExpert) {
             if (specialty.isBlank()) add("specialty")
             if (experience.toIntOrNull() == null) add("years of experience")
@@ -151,7 +167,7 @@ fun CreateAccountScreen(
             Column(Modifier.statusBarsPadding().padding(start = 22.dp, end = 22.dp, top = 12.dp, bottom = 42.dp)) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     SquareIconButton(
-                        Icons.Filled.ChevronLeft, "Back", onBack,
+                        Icons.Filled.ChevronLeft, "Back", leave,
                         size = 36.dp, tint = Color.White,
                         background = Color.White.copy(alpha = 0.1f),
                         borderColor = Color.White.copy(alpha = 0.18f)
@@ -226,26 +242,18 @@ fun CreateAccountScreen(
 
             VastuTextField(value = fullName, onValueChange = { fullName = it }, placeholder = "Full name", leadingIcon = Icons.Outlined.Person)
             VastuTextField(value = email, onValueChange = { email = it }, placeholder = "Email", leadingIcon = Icons.Outlined.Email, keyboardType = KeyboardType.Email)
-            Box {
-                VastuTextField(value = mobile, onValueChange = { mobile = it }, placeholder = "Mobile number", leadingIcon = Icons.Outlined.PhoneAndroid, keyboardType = KeyboardType.Phone)
-                // WhatsApp verification isn't wired up yet; the button says so instead of pretending.
-                Text(
-                    "Verify",
-                    color = Color.White,
-                    fontSize = 11.5.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier
-                        .align(Alignment.CenterEnd)
-                        .padding(end = 9.dp)
-                        .height(32.dp)
-                        .clip(RoundedCornerShape(9.dp))
-                        .background(Color(0xFF25D366).copy(alpha = if (mobile.filter(Char::isDigit).length >= 10) 1f else 0.45f))
-                        .clickable {
-                            android.widget.Toast.makeText(context, "WhatsApp verification is coming soon — your number is saved as entered.", android.widget.Toast.LENGTH_LONG).show()
-                        }
-                        .padding(horizontal = 12.dp, vertical = 7.dp)
-                )
-            }
+            MobileVerifyField(
+                mobile = mobile,
+                onMobileChange = {
+                    if (phoneStep !is PhoneStep.Idle) authViewModel.resetPhone()
+                    mobile = it
+                },
+                step = phoneStep,
+                error = phoneError,
+                onSend = { context.findActivity()?.let { authViewModel.sendPhoneCode(it, mobile) } },
+                onVerifyCode = authViewModel::verifyPhoneCode,
+                onEdit = authViewModel::resetPhone
+            )
             VastuTextField(
                 value = password,
                 onValueChange = { password = it },
@@ -358,7 +366,7 @@ fun CreateAccountScreen(
                         phone = mobile,
                         photo = photo,
                         expert = if (isExpert) ExpertDetails(specialty, experience.toInt(), city.trim(), bio.trim()) else null,
-                        onSuccess = { if (isExpert) submitted = true else onAccountCreated() }
+                        onSuccess = { awaitingEmail = true }
                     )
                 }
             )
@@ -371,11 +379,21 @@ fun CreateAccountScreen(
             }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
                 Text("Already have an account? ", color = TextSecondary, fontSize = 12.5.sp)
-                Text("Sign in", color = VastuPrimary, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.clickable { onBack() })
+                Text("Sign in", color = VastuPrimary, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.clickable { leave() })
             }
             SecureNote(Modifier.padding(bottom = 16.dp))
         }
     }
+    if (awaitingEmail && !submitted) VerifyEmailScreen(
+        onVerified = {
+            awaitingEmail = false
+            if (isExpert) submitted = true else onAccountCreated()
+        },
+        onUseAnotherAccount = {
+            authViewModel.signOut()
+            onBack()
+        }
+    )
     if (submitted) ApplicationSubmitted(onDone = {
         authViewModel.signOut()
         onBack()
@@ -497,4 +515,155 @@ private fun RoleCard(
             if (selected) Icon(Icons.Filled.Check, null, tint = Color.White, modifier = Modifier.size(11.dp))
         }
     }
+}
+
+private tailrec fun android.content.Context.findActivity(): android.app.Activity? = when (this) {
+    is android.app.Activity -> this
+    is android.content.ContextWrapper -> baseContext.findActivity()
+    else -> null
+}
+
+private val VerifiedGreen = Color(0xFF16A34A)
+
+/**
+ * The design's mobile field with its inline Verify step: tap Verify, a
+ * 6-digit SMS code is sent (Android often reads it in by itself), and
+ * once it checks out the field locks and shows "Verified".
+ */
+@Composable
+private fun MobileVerifyField(
+    mobile: String,
+    onMobileChange: (String) -> Unit,
+    step: PhoneStep,
+    error: String?,
+    onSend: () -> Unit,
+    onVerifyCode: (String) -> Unit,
+    onEdit: () -> Unit
+) {
+    val verified = step is PhoneStep.Verified
+    val sent = step as? PhoneStep.CodeSent
+    var code by remember(sent?.phone) { mutableStateOf("") }
+    val canSend = normalizeIndianPhone(mobile) != null && step is PhoneStep.Idle
+
+    Column {
+        Box {
+            VastuTextField(
+                value = mobile,
+                onValueChange = { if (!verified) onMobileChange(it.filter { c -> c.isDigit() || c == '+' || c == ' ' }.take(16)) },
+                placeholder = "Mobile number",
+                leadingIcon = Icons.Outlined.PhoneAndroid,
+                keyboardType = KeyboardType.Phone
+            )
+            Row(Modifier.align(Alignment.CenterEnd).padding(end = 9.dp), verticalAlignment = Alignment.CenterVertically) {
+                when {
+                    verified -> {
+                        Icon(Icons.Filled.Check, null, tint = VerifiedGreen, modifier = Modifier.size(14.dp))
+                        Text(" Verified", color = VerifiedGreen, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
+                        Text(
+                            "Edit", color = VastuPrimary, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(start = 10.dp).clickable(onClick = onEdit)
+                        )
+                    }
+                    step is PhoneStep.Sending -> androidx.compose.material3.CircularProgressIndicator(
+                        color = VastuPrimary, strokeWidth = 2.dp, modifier = Modifier.padding(end = 8.dp).size(18.dp)
+                    )
+                    sent != null -> Text(
+                        "Edit", color = VastuPrimary, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(end = 6.dp).clickable(onClick = onEdit)
+                    )
+                    else -> Text(
+                        "Verify",
+                        color = Color.White,
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier
+                            .height(32.dp)
+                            .clip(RoundedCornerShape(9.dp))
+                            .background(VastuPrimary.copy(alpha = if (canSend) 1f else 0.45f))
+                            .clickable(enabled = canSend, onClick = onSend)
+                            .padding(horizontal = 12.dp, vertical = 7.dp)
+                    )
+                }
+            }
+        }
+
+        if (sent != null) {
+            Column(
+                Modifier
+                    .padding(top = 10.dp)
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(Color(0xFFF7F5FF))
+                    .border(1.dp, Color(0xFFE9E5FF), RoundedCornerShape(14.dp))
+                    .padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(Modifier.size(30.dp).clip(CircleShape).background(VastuPrimary), contentAlignment = Alignment.Center) {
+                        Icon(Icons.Filled.Phone, null, tint = Color.White, modifier = Modifier.size(15.dp))
+                    }
+                    Column(Modifier.padding(start = 10.dp)) {
+                        Text("Code sent by SMS", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = TextPrimary)
+                        Text("Enter the 6-digit code sent to ${sent.phone}", fontSize = 10.5.sp, color = TextSecondary, modifier = Modifier.padding(top = 1.dp))
+                    }
+                }
+                OtpBoxes(code = code, onChange = {
+                    code = it
+                    if (it.length == 6 && !sent.checking) onVerifyCode(it)
+                })
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        "Resend code", color = VastuPrimary, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.weight(1f).clickable(enabled = !sent.checking, onClick = onSend)
+                    )
+                    Box(
+                        Modifier
+                            .height(36.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(VastuPrimary.copy(alpha = if (code.length == 6) 1f else 0.45f))
+                            .clickable(enabled = code.length == 6 && !sent.checking) { onVerifyCode(code) }
+                            .padding(horizontal = 18.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (sent.checking) androidx.compose.material3.CircularProgressIndicator(color = Color.White, strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
+                        else Text("Verify", color = Color.White, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            }
+        }
+        if (error != null) {
+            Text(error, fontSize = 11.sp, color = Color(0xFFE53E3E), modifier = Modifier.padding(start = 4.dp, top = 6.dp))
+        }
+    }
+}
+
+/** Six digit boxes over one hidden text field, so paste and SMS-code autofill work. */
+@Composable
+internal fun OtpBoxes(code: String, onChange: (String) -> Unit) {
+    val focus = remember { androidx.compose.ui.focus.FocusRequester() }
+    LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
+    androidx.compose.foundation.text.BasicTextField(
+        value = code,
+        onValueChange = { onChange(it.filter(Char::isDigit).take(6)) },
+        keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+        modifier = Modifier.fillMaxWidth().focusRequester(focus),
+        decorationBox = {
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                repeat(6) { i ->
+                    val active = i == code.length
+                    Box(
+                        Modifier
+                            .weight(1f)
+                            .height(44.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(Color.White)
+                            .border(if (active) 1.5.dp else 1.dp, if (active) VastuPrimary else Color(0xFFE9E5FF), RoundedCornerShape(10.dp)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(code.getOrNull(i)?.toString().orEmpty(), fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = TextPrimary)
+                    }
+                }
+            }
+        }
+    )
 }

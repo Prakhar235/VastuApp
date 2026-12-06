@@ -1,5 +1,10 @@
 package com.vastutalks.app.ui.screens.expert
 
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.material.icons.outlined.Replay
+import androidx.compose.material.icons.outlined.VerifiedUser
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.rememberScrollState
@@ -75,7 +80,7 @@ fun RealExpertProfileScreen(
     onCall: () -> Unit,
     onChat: () -> Unit
 ) {
-    val extras = remember(expertUid) { expertDisplayExtrasFor(expertUid) } // only for the hidden price
+    val extras = expertDisplayExtrasFor(expertUid)
     // Live, so the buttons and status follow the expert going online/offline or onto a call.
     val expert by remember(expertUid) { UserRepository().listenExpert(expertUid).catch { emit(null) } }
         .collectAsState(initial = null)
@@ -86,9 +91,14 @@ fun RealExpertProfileScreen(
             value = System.currentTimeMillis()
         }
     }
-    // Offline experts can be called too (their phone rings through a push); just not mid-call.
+    // Video Call opens the pre-call sheet (rates, balance, or "offline · notify me"); not while they're on a call.
     val canCall = expert?.isBusyAt(now) == false
+    var showPreSession by remember { mutableStateOf(false) }
+    var toast by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(toast) { if (toast != null) { delay(1800); toast = null } }
+    val context = androidx.compose.ui.platform.LocalContext.current
 
+    Box(Modifier.fillMaxSize()) {
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -174,7 +184,7 @@ fun RealExpertProfileScreen(
                 StatTile(icon = Icons.Outlined.LocationOn, tint = VastuCoral, label = "Location", value = expert?.city?.ifBlank { null } ?: "—", modifier = Modifier.weight(1f))
                 StatTile(
                     icon = Icons.Outlined.AutoAwesome, tint = VastuSun, label = "Rate",
-                    value = if (CallPricing.PAID_CALLS) com.vastutalks.app.data.model.SampleShop.rupees(extras.pricePerSession) else "Free",
+                    value = "₹${com.vastutalks.app.data.billing.Wallet.expertRatePerMin}/min",
                     modifier = Modifier.weight(1f)
                 )
             }
@@ -199,6 +209,9 @@ fun RealExpertProfileScreen(
                     Text(expert?.displayBio ?: "", fontSize = 12.25.sp, color = TextSecondary, lineHeight = 20.sp)
                 }
             }
+
+            Box(modifier = Modifier.height(14.dp))
+            TrustCard()
         }
 
         // Bottom actions
@@ -211,8 +224,28 @@ fun RealExpertProfileScreen(
         ) {
             // Chat and calls both work while the expert is offline.
             CallButton(Icons.AutoMirrored.Outlined.Chat, "Chat Now", filled = true, enabled = true, onClick = onChat, modifier = Modifier.weight(1f))
-            CallButton(Icons.Outlined.Videocam, "Video Call", filled = false, enabled = canCall, onClick = onCall, modifier = Modifier.weight(1f))
+            CallButton(Icons.Outlined.Videocam, "Video Call", filled = false, enabled = canCall, onClick = { showPreSession = true }, modifier = Modifier.weight(1f))
         }
+    }
+    expert?.takeIf { showPreSession }?.let { ex ->
+        com.vastutalks.app.ui.components.PreSessionSheet(
+            expert = ex,
+            now = now,
+            video = true,
+            onDismiss = { showPreSession = false },
+            onStart = { share ->
+                showPreSession = false
+                com.vastutalks.app.ui.screens.home.startExpertCall(context, share, onCall)
+            },
+            onSeeOnline = onBack,
+            onToast = { toast = it }
+        )
+    }
+    toast?.let {
+        Box(Modifier.fillMaxSize().statusBarsPadding(), contentAlignment = Alignment.TopCenter) {
+            com.vastutalks.app.ui.components.DesignToast(it, Modifier.padding(top = 14.dp))
+        }
+    }
     }
 }
 
@@ -263,5 +296,49 @@ private fun StatTile(icon: androidx.compose.ui.graphics.vector.ImageVector, tint
             Text(label, fontSize = 10.5.sp, color = TextSecondary)
             Text(value, fontSize = 12.5.sp, fontWeight = FontWeight.Bold, color = TextPrimary, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
         }
+    }
+}
+
+/** Shown on every expert's page and the pre-call sheet: the refund promise. */
+internal const val REFUND_LINE = "Not satisfied with your first paid session? Tell us within 24 hours for a full refund."
+internal const val VASTU_DISCLAIMER = "Vastu guidance is traditional and spiritual. It isn’t a substitute for legal, medical, financial or structural advice."
+
+/** The design's card under About: verified badge, rate, refund promise and disclaimer. */
+@Composable
+private fun TrustCard() {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .shadow(18.dp, RoundedCornerShape(21.dp), spotColor = Color(0x33A855F7), ambientColor = Color(0x11A855F7))
+            .clip(RoundedCornerShape(21.dp))
+            .background(Color.White)
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Row(
+            Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Color(0xFFEAF2FD)).padding(12.dp)
+        ) {
+            Icon(Icons.Outlined.VerifiedUser, null, tint = Color(0xFF0F3F82), modifier = Modifier.size(18.dp))
+            Column(Modifier.padding(start = 10.dp)) {
+                Text("Verified by Vastu Talks", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = Color(0xFF0F3F82))
+                Text(
+                    "ID and certificates checked, plus a supervised test consultation. Ratings come only from paid sessions.",
+                    fontSize = 12.sp, color = Color(0xFF0F3F82), lineHeight = 18.sp, modifier = Modifier.padding(top = 2.dp)
+                )
+            }
+        }
+        Row(Modifier.fillMaxWidth().padding(horizontal = 2.dp)) {
+            Text("Chat or video call", fontSize = 13.5.sp, color = TextPrimary, modifier = Modifier.weight(1f))
+            Text("₹${com.vastutalks.app.data.billing.Wallet.expertRatePerMin}/min", fontSize = 13.5.sp, fontWeight = FontWeight.Bold, color = TextPrimary)
+        }
+        Row {
+            Icon(Icons.Outlined.Replay, null, tint = Color(0xFF334155), modifier = Modifier.size(16.dp))
+            Text(REFUND_LINE, fontSize = 12.5.sp, color = Color(0xFF334155), lineHeight = 19.sp, modifier = Modifier.padding(start = 8.dp))
+        }
+        Text(
+            VASTU_DISCLAIMER,
+            fontSize = 12.sp, color = Color(0xFF5B6475), lineHeight = 18.sp,
+            modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Color(0xFFF7F7FB)).padding(horizontal = 12.dp, vertical = 10.dp)
+        )
     }
 }

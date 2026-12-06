@@ -7,18 +7,15 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 
 /**
- * Wallet and followed experts. There is no payment backend yet, so the
- * wallet balance is always 0 (nothing fake is credited); follows are kept
- * on this device only (SharedPreferences).
+ * Wallet shortcuts and followed experts. The balance is the real one from
+ * [com.vastutalks.app.data.billing.Wallet]; follows are kept on this device
+ * only (SharedPreferences).
  */
 object SampleShop {
-    /** Top-up choices on the Add money sheet: amount to bonus. */
-    val topUps = listOf(500 to 0, 1000 to 100, 2000 to 250, 5000 to 750)
-
     private var prefs: SharedPreferences? = null
 
-    /** Real balance once payments exist; 0 until then. */
-    val balance: Int = 0
+    /** The signed-in user's wallet balance, in rupees. */
+    val balance: Int get() = com.vastutalks.app.data.billing.Wallet.balance
 
     var following by mutableStateOf<Set<String>>(emptySet())
         private set

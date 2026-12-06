@@ -151,6 +151,17 @@ class UserRepository(
         }
     }
 
+    /** Expert's usual working hours ("HH:mm", India time), shown to clients as "back 10 AM" while offline. */
+    suspend fun updateAvailability(from: String, to: String): Result<Unit> {
+        val uid = auth.currentUser?.uid ?: return Result.failure(IllegalStateException("No signed-in user"))
+        return try {
+            firestore.collection("experts").document(uid).update(mapOf("availableFrom" to from, "availableTo" to to)).await()
+            Result.success(Unit)
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
     /**
      * Expert's online/offline switch. The field is "online", not
      * "isOnline" — that's how Firestore stores ExpertProfile.isOnline.
