@@ -4,7 +4,7 @@ import SwiftUI
 /// Same values as the Android app's AgoraConfig.kt. The App ID isn't a
 /// secret; the App Certificate is, and only the Cloud Function has it.
 enum AgoraConfig {
-    static let appId = "6245c3b5f0ce469aa17aeae3377901a9"
+    static let appId = "2fa4680d2f2c48e2831d8bece8cc6e4a"
 
     /// Empty now that the generateAgoraToken Cloud Function is deployed —
     /// every call gets a fresh token from it. Optional shortcut for testing
@@ -37,6 +37,8 @@ final class AgoraCallManager: NSObject, ObservableObject {
     @Published private(set) var remoteVideoOn = false
     /// The other person was in the call and has hung up (or dropped out). The call is over.
     @Published private(set) var remoteLeft = false
+    /// Either side's connection is poor (Agora quality 4+): the call shows the design's weak-network note.
+    @Published private(set) var poorNetwork = false
 
     private(set) var engine: AgoraRtcEngineKit?
     /// Reliable, ordered stream both sides use for "camera on/off" and "hanging up".
@@ -112,6 +114,7 @@ final class AgoraCallManager: NSObject, ObservableObject {
     /// Tells the other side we're hanging up, then leaves the channel and
     /// fully tears down the engine. Safe to call more than once.
     func leaveAndRelease() {
+        poorNetwork = false
         localVideoOn = false
         remoteVideoOn = false
         remoteLeft = false
@@ -180,6 +183,13 @@ extension AgoraCallManager: AgoraRtcEngineDelegate {
             if self.remoteUid != nil { self.sendControl(self.localVideoOn ? Self.msgVideoOn : Self.msgVideoOff) }
             self.connectionState = .joined
         }
+    }
+
+    func rtcEngine(_ engine: AgoraRtcEngineKit, networkQuality uid: UInt, txQuality: AgoraNetworkQuality, rxQuality: AgoraNetworkQuality) {
+        // uid 0 is this device. 4 = poor, 5 = bad, 6 = down; 0 = unknown.
+        let worst = max(txQuality.rawValue, rxQuality.rawValue)
+        guard worst != 0 else { return }
+        DispatchQueue.main.async { self.poorNetwork = worst >= 4 }
     }
 
     func rtcEngine(_ engine: AgoraRtcEngineKit, didJoinedOfUid uid: UInt, elapsed: Int) {

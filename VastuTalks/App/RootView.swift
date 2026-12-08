@@ -3,6 +3,8 @@ import SwiftUI
 
 struct RootView: View {
     @ObservedObject private var router = AppRouter.shared
+    /// Results of App Store top-ups, shown wherever the user is.
+    @ObservedObject private var billing = AppStoreBilling.shared
 
     var body: some View {
         if !FirebaseSetup.isConfigured {
@@ -15,6 +17,9 @@ struct RootView: View {
                         destination(route).hiddenNavigationBar()
                     }
             }
+            // Rate a finished session with an expert, over whichever screen comes next.
+            .overlay { SessionSheetsHost() }
+            .toast($billing.message)
             .fullScreenCover(item: $router.incomingCall) { call in
                 IncomingCallView(call: call)
             }
@@ -29,9 +34,13 @@ struct RootView: View {
             OnboardingView { router.finishOnboarding() }
         case .signIn:
             SignInView(
-                onSignInSuccess: { router.setRoot(.home) },
-                onCreateAccount: { router.push(.createAccount) }
+                onSignInSuccess: { router.goHomeOrVerify() },
+                onCreateAccount: { router.push(.createAccount(expert: false)) },
+                onForgotPassword: { router.push(.forgotPassword) },
+                onExpertSignIn: { router.push(.expertSignIn) }
             )
+        case .verifyEmail:
+            VerifyEmailView(onVerified: { router.setRoot(.home) }, onUseAnotherAccount: { router.signOut() })
         case .home:
             HomeView()
         }
@@ -39,9 +48,18 @@ struct RootView: View {
 
     @ViewBuilder private func destination(_ route: Route) -> some View {
         switch route {
-        case .createAccount:
-            // There's no OTP step: Firebase has already created the account.
-            CreateAccountView(onBack: { router.pop() }, onAccountCreated: { router.setRoot(.home) })
+        case .createAccount(let expert):
+            // Mobile and email are both verified by the time it's done.
+            CreateAccountView(startAsExpert: expert, onBack: { router.pop() }, onAccountCreated: { router.setRoot(.home) })
+        case .expertSignIn:
+            ExpertSignInView(
+                onSignedIn: { router.goHomeOrVerify() },
+                onUserSignIn: { router.pop() },
+                onApply: { router.push(.createAccount(expert: true)) },
+                onForgotPassword: { router.push(.forgotPassword) }
+            )
+        case .forgotPassword:
+            ForgotPasswordView(onBack: { router.pop() })
         case .profile:
             ProfileView(onBack: { router.pop() }, onSignOut: { router.signOut() },
                         onOpenNotifications: { router.push(.notifications) })
@@ -50,19 +68,21 @@ struct RootView: View {
                 expertUid: uid,
                 expertName: name,
                 onBack: { router.pop() },
-                onCall: { router.push(.liveCalling(calleeUid: uid, calleeName: name, callType: .audio)) },
+                onCall: { router.push(.liveCalling(calleeUid: uid, calleeName: name, callType: .video)) },
                 onChat: { router.push(.conversation(otherUid: uid, otherName: name)) }
             )
         case .liveCalling(let calleeUid, let calleeName, let callType):
-            LiveCallingView(
-                calleeUid: calleeUid,
-                calleeName: calleeName,
-                callType: callType,
-                onConnected: { channelName, peerName in
-                    router.replaceTop(with: .liveInCall(channelName: channelName, peerName: peerName, callType: callType))
-                },
-                onCancel: { router.pop() }
-            )
+            AffordCallGate(calleeUid: calleeUid, calleeName: calleeName) {
+                LiveCallingView(
+                    calleeUid: calleeUid,
+                    calleeName: calleeName,
+                    callType: callType,
+                    onConnected: { channelName, peerName in
+                        router.replaceTop(with: .liveInCall(channelName: channelName, peerName: peerName, callType: callType))
+                    },
+                    onCancel: { router.pop() }
+                )
+            }
         case .liveInCall(let channelName, let peerName, let callType):
             LiveInCallView(channelName: channelName, peerName: peerName, callType: callType) { duration, startMillis in
                 CallLog.record(channelName: channelName, peerName: peerName, callType: callType,
@@ -80,9 +100,9 @@ struct RootView: View {
         case .agentChat:
             AgentChatView(
                 onBack: { router.pop() },
-                onCall: { router.push(.agentCalling(video: false)) },
                 onScanRoom: { router.push(.roomScan) },
-                onOpenReport: { router.push(.roomReport(messageId: $0)) }
+                onOpenReport: { router.push(.roomReport(messageId: $0)) },
+                onAskExpert: { router.popToRoot() }
             )
         case .roomScan:
             NewRoomScanView(
@@ -113,7 +133,8 @@ struct RootView: View {
                 onAuthorTap: { uid, name in router.push(.expertProfile(uid: uid, name: name)) }
             )
         case .notifications:
-            NotificationsView(onBack: { router.pop() }, onOpenPost: { router.push(.postDetail(postId: $0)) })
+            NotificationsView(onBack: { router.pop() }, onOpenPost: { router.push(.postDetail(postId: $0)) },
+                              onOpenExpert: { router.push(.expertProfile(uid: $0, name: $1)) })
         case .createPost:
             CreatePostView(onDone: { router.pop() })
         }
@@ -142,6 +163,51 @@ enum CallLog {
 }
 
 /// Shown instead of crashing when GoogleService-Info.plist hasn't been added yet.
+/// Calls to experts are paid: with less than a minute's worth in the wallet,
+/// offer Add money before ringing. Calls to non-experts go straight through.
+private struct AffordCallGate<Content: View>: View {
+    let calleeUid: String
+    let calleeName: String
+    @ViewBuilder let content: () -> Content
+
+    @ObservedObject private var wallet = Wallet.shared
+    @State private var placeCall = false
+    @State private var calleeIsExpert: Bool?
+
+    var body: some View {
+        let canAfford = wallet.balance >= wallet.expertRatePerMin
+        Group {
+            if placeCall || canAfford || calleeIsExpert == false {
+                content().onAppear { placeCall = true }
+            } else {
+                Color.white.ignoresSafeArea()
+                    .overlay {
+                        if calleeIsExpert == true {
+                            AddMoneySheet(onDismiss: { if !placeCall { AppRouter.shared.pop() } },
+                                          message: "Calls with \(calleeName) are ₹\(wallet.expertRatePerMin)/min — add money to call.")
+                        }
+                    }
+                    .task {
+                        calleeIsExpert = (try? await UserRepository().getExpert(calleeUid)) != nil
+                    }
+            }
+        }
+    }
+}
+
+/// The rating sheet (caller) and "Session complete" sheet (expert) after a paid call.
+private struct SessionSheetsHost: View {
+    @ObservedObject private var sheets = SessionSheets.shared
+
+    var body: some View {
+        if let request = sheets.rating {
+            SessionRatingSheet(request: request) { sheets.rating = nil }.id(request.sessionId)
+        } else if let request = sheets.expertSummary {
+            ExpertSummarySheet(request: request) { sheets.expertSummary = nil }.id(request.callId)
+        }
+    }
+}
+
 private struct FirebaseSetupNeededView: View {
     var body: some View {
         ZStack {

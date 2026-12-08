@@ -226,34 +226,13 @@ struct ConversationView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 10) {
-                Button(action: onBack) {
-                    Image(systemName: "chevron.left").font(.system(size: 18, weight: .semibold))
-                        .foregroundColor(.vastuCharcoal).frame(width: 44, height: 44)
-                }
-                .accessibilityLabel("Back")
-                ProfileAvatar(photo: vm.otherPhoto, name: vm.otherName, size: 40)
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(vm.otherName).font(.vt(16)).foregroundColor(.vastuCharcoal).lineLimit(1)
-                    if let expert = vm.otherExpert {
-                        Text(expert.displaySpecialty).font(.vt(12, .medium)).foregroundColor(.vastuPrimary)
-                    }
-                }
-                Spacer()
-                // Chatting with an expert: the other way to reach them.
-                if showCallButton, let expert = vm.otherExpert {
-                    Button { onCall(expert.uid, expert.name) } label: {
-                        Image(systemName: "phone.fill").font(.system(size: 18)).foregroundColor(.vastuPrimary).frame(width: 44, height: 44)
-                    }
-                    .accessibilityLabel("Call")
-                }
-            }
-            .padding(.horizontal, 4).padding(.vertical, 8)
-            .background(Color.white)
+            header
+            // Session bar for a chat with an expert: time in this chat, cost (free for now) and the wallet.
+            if vm.otherExpert != nil { SessionBar() }
 
             ScrollViewReader { proxy in
                 ScrollView {
-                    LazyVStack(spacing: 8) {
+                    LazyVStack(spacing: 14) {
                         if vm.messages.isEmpty {
                             Text("Say hello to \(vm.otherName.split(separator: " ").first.map(String.init) ?? vm.otherName) — you can also send photos of your space.")
                                 .font(.vt(13, .medium)).foregroundColor(.textSecondary).multilineTextAlignment(.center)
@@ -265,7 +244,7 @@ struct ConversationView: View {
                                 .id(message.id)
                         }
                     }
-                    .padding(.horizontal, 14).padding(.vertical, 12)
+                    .padding(17.5)
                 }
                 .scrollDismissesKeyboard(.interactively)
                 .onChange(of: vm.messages.count) { _ in
@@ -274,52 +253,9 @@ struct ConversationView: View {
                 }
             }
 
-            VStack(alignment: .leading, spacing: 6) {
-                if let picked = vm.image {
-                    Image(uiImage: picked).resizable().scaledToFill()
-                        .frame(width: 84, height: 84).clipShape(RoundedRectangle(cornerRadius: 12))
-                        .overlay(alignment: .topTrailing) {
-                            Button { vm.image = nil } label: {
-                                Circle().fill(Color.black.opacity(0.55)).frame(width: 22, height: 22)
-                                    .overlay(Image(systemName: "xmark").font(.system(size: 10, weight: .bold)).foregroundColor(.white))
-                            }
-                            .padding(4)
-                            .accessibilityLabel("Remove photo")
-                        }
-                        .padding(.leading, 4)
-                }
-                if let error = vm.error {
-                    Text(error).font(.vt(12, .medium)).foregroundColor(.danger).padding(.leading, 4)
-                }
-                HStack(spacing: 8) {
-                    Menu {
-                        Button { MediaPermissions.openCamera(.camera, open: { source = $0 }, onError: { toast = $0 }) } label: {
-                            Label("Take a photo", systemImage: "camera")
-                        }
-                        Button { source = .gallery } label: { Label("Choose from gallery", systemImage: "photo.on.rectangle") }
-                    } label: {
-                        Image(systemName: "photo.badge.plus").font(.system(size: 20)).foregroundColor(.vastuPrimary).frame(width: 40, height: 40)
-                    }
-                    .accessibilityLabel("Add a photo")
-                    TextField("Message…", text: $vm.input, axis: .vertical)
-                        .lineLimit(1...4)
-                        .font(.vt(14, .regular))
-                        .foregroundColor(.vastuCharcoal)
-                        .padding(.horizontal, 14).padding(.vertical, 10)
-                        .background(RoundedRectangle(cornerRadius: 22).fill(Color.inputFill))
-                        .onChange(of: vm.input) { if $0.count > 2000 { vm.input = String($0.prefix(2000)) } }
-                    Button { vm.send() } label: {
-                        Circle().fill(vm.canSend ? Color.vastuPrimary : Color.vastuPrimary.opacity(0.35)).frame(width: 44, height: 44)
-                            .overlay(Image(systemName: "paperplane.fill").font(.system(size: 16)).foregroundColor(.white))
-                    }
-                    .disabled(!vm.canSend)
-                    .accessibilityLabel("Send")
-                }
-            }
-            .padding(.horizontal, 10).padding(.vertical, 8)
-            .background(Color.white)
+            composer
         }
-        .background(Color.surfaceLight.ignoresSafeArea())
+        .background(SoftWashBackground().ignoresSafeArea())
         .toast($toast)
         .mediaPicker($source, onPhoto: { vm.image = $0.image }, onError: { toast = $0 })
         // While this chat is open its messages are read, and don't also pop up as notifications.
@@ -333,6 +269,136 @@ struct ConversationView: View {
             vm.stop()
         }
     }
+
+    private var header: some View {
+        HStack(spacing: 0) {
+            Button(action: onBack) {
+                Image(systemName: "chevron.left").font(.system(size: 18, weight: .semibold))
+                    .foregroundColor(.textPrimary).frame(width: 40, height: 40)
+            }
+            .accessibilityLabel("Back")
+            ProfileAvatar(photo: vm.otherPhoto, name: vm.otherName, size: 38.5, cornerRadius: 14)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(vm.otherName).font(.vt(13, .bold)).foregroundColor(.textPrimary).lineLimit(1)
+                if let expert = vm.otherExpert {
+                    let now = millisNow()
+                    let present = expert.isPresent(at: now)
+                    HStack(spacing: 0) {
+                        Circle().fill(present ? Color(hex: 0x51CF66) : expertStatusColor(expert, now: now)).frame(width: 5.25, height: 5.25)
+                        Text(" " + (present ? "Online" : expertStatusLabel(expert, now: now)))
+                            .font(.vt(10.5, .medium)).foregroundColor(.textSecondary).lineLimit(1)
+                    }
+                }
+            }
+            .padding(.leading, 10.5)
+            Spacer(minLength: 8)
+            // Chatting with an expert: the other way to reach them.
+            if showCallButton, let expert = vm.otherExpert {
+                Button { onCall(expert.uid, expert.name) } label: {
+                    Image(systemName: "video").font(.system(size: 16)).foregroundColor(.vastuPrimary)
+                        .frame(width: 35.5, height: 35.5)
+                        .background(RoundedRectangle(cornerRadius: 18).fill(Color.vastuPrimary.opacity(0.1)))
+                }
+                .padding(.trailing, 8)
+                .accessibilityLabel("Video call")
+            }
+        }
+        .padding(.horizontal, 8).padding(.vertical, 10)
+        .background(Color.white.opacity(0.92).shadow(color: .black.opacity(0.08), radius: 8, y: 2).ignoresSafeArea(edges: .top))
+    }
+
+    private var composer: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 7) {
+                composerIcon("photo", "Choose a photo") { source = .gallery }
+                composerIcon("paperclip", "Take a photo") {
+                    MediaPermissions.openCamera(.camera, open: { source = $0 }, onError: { toast = $0 })
+                }
+                composerIcon("face.smiling", "Emoji") { vm.input += "🙏" }
+            }
+            .padding(.bottom, 10.5)
+            if let picked = vm.image {
+                Image(uiImage: picked).resizable().scaledToFill()
+                    .frame(width: 84, height: 84).clipShape(RoundedRectangle(cornerRadius: 12))
+                    .overlay(alignment: .topTrailing) {
+                        Button { vm.image = nil } label: {
+                            Circle().fill(Color.black.opacity(0.55)).frame(width: 22, height: 22)
+                                .overlay(Image(systemName: "xmark").font(.system(size: 10, weight: .bold)).foregroundColor(.white))
+                        }
+                        .padding(4)
+                        .accessibilityLabel("Remove photo")
+                    }
+                    .padding(.bottom, 8)
+            }
+            if let error = vm.error {
+                Text(error).font(.vt(12, .medium)).foregroundColor(.danger).padding(.bottom, 6)
+            }
+            HStack(spacing: 7) {
+                TextField("Type your message...", text: $vm.input, axis: .vertical)
+                    .lineLimit(1...4)
+                    .font(.vt(13, .regular))
+                    .foregroundColor(.textPrimary)
+                    .tint(.vastuPrimary)
+                    .padding(.horizontal, 14).padding(.vertical, 11)
+                    .background(RoundedRectangle(cornerRadius: 14).fill(Color(hex: 0xF7FAFC)))
+                    .onChange(of: vm.input) { if $0.count > 2000 { vm.input = String($0.prefix(2000)) } }
+                Button { vm.send() } label: {
+                    Image(systemName: "paperplane.fill").font(.system(size: 16)).foregroundColor(.white)
+                        .frame(width: 42, height: 42)
+                        .background(RoundedRectangle(cornerRadius: 14).fill(vm.canSend ? AnyShapeStyle(Gradients.primaryButton) : AnyShapeStyle(Color.vastuPrimary.opacity(0.35))))
+                }
+                .disabled(!vm.canSend)
+                .accessibilityLabel("Send")
+            }
+        }
+        .padding(17.5)
+        .background(Color.white.opacity(0.92).shadow(color: .black.opacity(0.05), radius: 10, y: -2).ignoresSafeArea(edges: .bottom))
+    }
+
+    private func composerIcon(_ icon: String, _ label: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: icon).font(.system(size: 16)).foregroundColor(.vastuPrimary)
+                .frame(width: 32, height: 32).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(label)
+    }
+}
+
+/// The design's chat strip under the header when talking to an expert:
+/// time in this chat, what it costs (expert chats are free for now) and the wallet.
+private struct SessionBar: View {
+    @ObservedObject private var wallet = Wallet.shared
+    @State private var started = Date()
+    @State private var elapsed = 0
+    private let ticker = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
+
+    var body: some View {
+        HStack(spacing: 10.5) {
+            chip {
+                Image(systemName: "clock").font(.system(size: 13)).foregroundColor(.white)
+                Text(String(format: " %02d:%02d", elapsed / 60, elapsed % 60)).font(.vt(12.25, .bold)).foregroundColor(.white)
+            }
+            chip {
+                Text("Cost: ").font(.vt(10.5, .regular)).foregroundColor(.white.opacity(0.8))
+                Text("Free").font(.vt(12.25, .bold)).foregroundColor(.white)
+            }
+            Spacer(minLength: 0)
+            chip {
+                Image(systemName: "wallet.pass").font(.system(size: 13)).foregroundColor(.white)
+                Text(" " + wallet.balanceText).font(.vt(12.25, .bold)).foregroundColor(.white)
+            }
+        }
+        .padding(.horizontal, 17.5).padding(.vertical, 10.5)
+        .background(LinearGradient(colors: [Color(hex: 0x6C5CE7), Color(hex: 0x9333EA), Color(hex: 0x4F46E5)], startPoint: .leading, endPoint: .trailing))
+        .onReceive(ticker) { _ in elapsed = Int(Date().timeIntervalSince(started)) }
+    }
+
+    private func chip<C: View>(@ViewBuilder _ content: () -> C) -> some View {
+        HStack(spacing: 0, content: content)
+            .padding(.horizontal, 12).padding(.vertical, 7)
+            .background(RoundedRectangle(cornerRadius: 18).fill(Color.white.opacity(0.2)))
+    }
 }
 
 private struct MessageBubble: View {
@@ -343,25 +409,52 @@ private struct MessageBubble: View {
     var body: some View {
         HStack {
             if mine { Spacer(minLength: 60) }
-            VStack(alignment: .trailing, spacing: 0) {
+            VStack(alignment: .leading, spacing: 0) {
                 if let image = ProfilePhotos.decode(message.image) {
                     Image(uiImage: image).resizable().scaledToFit()
-                        .frame(maxWidth: 260, maxHeight: 260)
+                        .frame(maxWidth: 240, maxHeight: 240)
                         .clipShape(RoundedRectangle(cornerRadius: 14))
-                        .padding(4)
+                        .padding(.bottom, message.text.isEmpty ? 0 : 6)
                         .accessibilityLabel("Photo")
                 }
-                VStack(alignment: .trailing, spacing: 2) {
-                    if !message.text.isEmpty {
-                        Text(message.text).font(.vt(14, .regular)).foregroundColor(mine ? .white : .vastuCharcoal)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                    Text(time).font(.vt(10, .regular)).foregroundColor(mine ? .white.opacity(0.75) : .textSecondary)
+                if !message.text.isEmpty {
+                    Text(message.text).font(.vt(12.25, mine ? .medium : .regular)).foregroundColor(mine ? .white : .textPrimary)
+                        .lineSpacing(4)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
-                .padding(.horizontal, 12).padding(.vertical, 8)
+                Text(time).font(.vt(10.5, .regular)).foregroundColor(mine ? .white.opacity(0.7) : .textSecondary).padding(.top, 5)
             }
-            .background(BubbleShape(tight: mine ? .topRight : .topLeft).fill(mine ? Color.vastuPrimary : .white))
+            .padding(.horizontal, 14).padding(.vertical, 10.5)
+            .background(
+                Group {
+                    if mine {
+                        CornerBubble(tl: 21, tr: 21, bl: 21, br: 6).fill(Gradients.primaryButton)
+                    } else {
+                        CornerBubble(tl: 21, tr: 21, bl: 6, br: 21).fill(Color.white)
+                    }
+                }
+                .shadow(color: Color(hex: 0xA855F7).opacity(mine ? 0.2 : 0.1), radius: 8, y: 3)
+            )
             if !mine { Spacer(minLength: 60) }
         }
+    }
+}
+
+/// A rounded rectangle with its own radius per corner.
+private struct CornerBubble: Shape {
+    let tl: CGFloat, tr: CGFloat, bl: CGFloat, br: CGFloat
+    func path(in r: CGRect) -> Path {
+        var p = Path()
+        p.move(to: CGPoint(x: r.minX + tl, y: r.minY))
+        p.addLine(to: CGPoint(x: r.maxX - tr, y: r.minY))
+        p.addArc(center: CGPoint(x: r.maxX - tr, y: r.minY + tr), radius: tr, startAngle: .degrees(-90), endAngle: .degrees(0), clockwise: false)
+        p.addLine(to: CGPoint(x: r.maxX, y: r.maxY - br))
+        p.addArc(center: CGPoint(x: r.maxX - br, y: r.maxY - br), radius: br, startAngle: .degrees(0), endAngle: .degrees(90), clockwise: false)
+        p.addLine(to: CGPoint(x: r.minX + bl, y: r.maxY))
+        p.addArc(center: CGPoint(x: r.minX + bl, y: r.maxY - bl), radius: bl, startAngle: .degrees(90), endAngle: .degrees(180), clockwise: false)
+        p.addLine(to: CGPoint(x: r.minX, y: r.minY + tl))
+        p.addArc(center: CGPoint(x: r.minX + tl, y: r.minY + tl), radius: tl, startAngle: .degrees(180), endAngle: .degrees(270), clockwise: false)
+        p.closeSubpath()
+        return p
     }
 }

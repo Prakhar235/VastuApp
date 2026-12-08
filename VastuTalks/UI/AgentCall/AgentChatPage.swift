@@ -9,6 +9,20 @@ struct AgentChatMessage: Identifiable, Equatable {
     var image: UIImage?
     /// Set on a room scan's report; the full report is saved with the chat (AgentChatStore.loadReport).
     var hasReport = false
+    /// When it was sent (epoch ms); 0 for messages saved before times were kept.
+    var time: Int64 = millisNow()
+    /// Classical Vastu texts her advice draws on, by name ("Mayamata").
+    var sources: [String] = []
+    /// Web pages backing up the same advice, found when the user taps "Show web sources".
+    var links: [WebLink] = []
+    /// The question this reply answered, kept for that search.
+    var question = ""
+}
+
+/// A web page cited under one of her replies.
+struct WebLink: Equatable {
+    let title: String
+    let url: String
 }
 
 /// Ways to show Ananya a space: camera photo, a photo from the gallery, a
@@ -28,7 +42,7 @@ struct ShareMediaMenu<Label: View>: View {
     var body: some View {
         Menu {
             if let scanRoom = actions.scanRoom {
-                Button(action: scanRoom) { SwiftUI.Label(tr("Scan a whole room (wall by wall)", "पूरा कमरा स्कैन करें (हर दीवार)"), systemImage: "safari") }
+                Button(action: scanRoom) { SwiftUI.Label(tr("Scan home (video walk-through)", "घर स्कैन करें (वीडियो)"), systemImage: "safari") }
             }
             Button(action: actions.takePhoto) { SwiftUI.Label(tr("Take a photo", "फ़ोटो खींचें"), systemImage: "camera") }
             Button(action: actions.pickPhoto) { SwiftUI.Label(tr("Upload a photo from gallery", "गैलरी से फ़ोटो अपलोड करें"), systemImage: "photo.on.rectangle") }
@@ -227,15 +241,15 @@ private struct MessageBody: View {
 /// Ananya wraps each suggestion in **double asterisks** (see VastuAgent's
 /// prompt); those parts are shown bold in saffron on a soft saffron wash so
 /// the advice stands out from the explanation. An unclosed ** is shown as is.
-func highlightSuggestions(_ text: String) -> AttributedString {
+func highlightSuggestions(_ text: String, color: Color = .vastuSaffron, size: CGFloat = 14) -> AttributedString {
     var result = AttributedString()
     var rest = Substring(text)
     while let start = rest.range(of: "**"), let end = rest[start.upperBound...].range(of: "**") {
         result += AttributedString(String(rest[..<start.lowerBound]))
         var highlight = AttributedString(String(rest[start.upperBound..<end.lowerBound]))
-        highlight.swiftUI.foregroundColor = Color.vastuSaffron
-        highlight.swiftUI.font = Font.vt(14, .bold)
-        highlight.swiftUI.backgroundColor = Color.vastuSaffron.opacity(0.14)
+        highlight.swiftUI.foregroundColor = color
+        highlight.swiftUI.font = Font.vt(size, .bold)
+        highlight.swiftUI.backgroundColor = color.opacity(color == .vastuSaffron ? 0.14 : 0.1)
         result += highlight
         rest = rest[end.upperBound...]
     }

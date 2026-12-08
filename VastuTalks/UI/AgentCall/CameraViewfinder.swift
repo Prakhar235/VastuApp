@@ -9,6 +9,8 @@ import SwiftUI
 final class ViewfinderModel: NSObject, ObservableObject {
     /// True once the camera is up and a photo can be taken.
     @Published private(set) var isReady = false
+    /// The selfie camera instead of the back one (it looks the opposite way to the phone's back).
+    @Published private(set) var useFrontCamera = false
 
     let session = AVCaptureSession()
     private let sessionQueue = DispatchQueue(label: "ViewfinderModel.session")
@@ -34,6 +36,27 @@ final class ViewfinderModel: NSObject, ObservableObject {
         sessionQueue.async {
             if self.session.isRunning { self.session.stopRunning() }
             DispatchQueue.main.async { self.isReady = false }
+        }
+    }
+
+    /// Switches between the back and front cameras.
+    func flip() {
+        let front = !useFrontCamera
+        sessionQueue.async {
+            guard self.configured,
+                  let camera = AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: front ? .front : .back),
+                  let input = try? AVCaptureDeviceInput(device: camera) else { return }
+            self.session.beginConfiguration()
+            for old in self.session.inputs { self.session.removeInput(old) }
+            if self.session.canAddInput(input) { self.session.addInput(input) }
+            for output in [self.photoOutput as AVCaptureOutput, self.videoOutput] {
+                if let connection = output.connection(with: .video) {
+                    if connection.isVideoOrientationSupported { connection.videoOrientation = .portrait }
+                    if connection.isVideoMirroringSupported { connection.isVideoMirrored = front }
+                }
+            }
+            self.session.commitConfiguration()
+            DispatchQueue.main.async { self.useFrontCamera = front }
         }
     }
 

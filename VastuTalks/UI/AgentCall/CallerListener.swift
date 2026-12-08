@@ -80,7 +80,7 @@ final class CallerListener {
         onStateChanged?()
     }
 
-    private static func convert(_ buffer: AVAudioPCMBuffer, with converter: AVAudioConverter, to format: AVAudioFormat) -> [Int16]? {
+    static func convert(_ buffer: AVAudioPCMBuffer, with converter: AVAudioConverter, to format: AVAudioFormat) -> [Int16]? {
         let capacity = AVAudioFrameCount(Double(buffer.frameLength) * sampleRate / buffer.format.sampleRate + 64)
         guard let out = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: capacity) else { return nil }
         var fed = false
@@ -186,7 +186,7 @@ final class CallerListener {
         return (sum / Double(max(samples.count, 1))).squareRoot()
     }
 
-    private static func toWav(_ frames: [[Int16]]) -> Data {
+    static func toWav(_ frames: [[Int16]]) -> Data {
         let sampleCount = frames.reduce(0) { $0 + $1.count }
         let dataBytes = sampleCount * 2
         var data = Data(capacity: 44 + dataBytes)

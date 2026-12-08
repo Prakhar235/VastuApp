@@ -39,9 +39,11 @@ struct CallRequest: Equatable {
     var callType = ""
     var status = CallRequestStatus.ringing.rawValue
     var createdAtMillis: Int64 = 0
+    /// The caller's Anayra report / home scan, when they chose to share it before the call.
+    var sharedReport = ""
 
     init(callId: String, channelName: String, callerUid: String, callerName: String, calleeUid: String,
-         calleeName: String, callType: String, status: String, createdAtMillis: Int64) {
+         calleeName: String, callType: String, status: String, createdAtMillis: Int64, sharedReport: String = "") {
         self.callId = callId
         self.channelName = channelName
         self.callerUid = callerUid
@@ -51,6 +53,7 @@ struct CallRequest: Equatable {
         self.callType = callType
         self.status = status
         self.createdAtMillis = createdAtMillis
+        self.sharedReport = sharedReport
     }
 
     init(data: [String: Any]) {
@@ -63,11 +66,12 @@ struct CallRequest: Equatable {
         callType = data["callType"] as? String ?? ""
         status = data["status"] as? String ?? CallRequestStatus.ringing.rawValue
         createdAtMillis = int64(data["createdAtMillis"])
+        sharedReport = data["sharedReport"] as? String ?? ""
     }
 
     var dictionary: [String: Any] {
         [
-            "callId": callId, "channelName": channelName,
+            "callId": callId, "sharedReport": sharedReport, "channelName": channelName,
             "callerUid": callerUid, "callerName": callerName,
             "calleeUid": calleeUid, "calleeName": calleeName,
             "callType": callType, "status": status, "createdAtMillis": createdAtMillis
@@ -75,6 +79,21 @@ struct CallRequest: Equatable {
     }
 
     var type: CallType { CallType(rawValue: callType) ?? .audio }
+}
+
+/// What the caller ticked "Share my Anayra report" for, picked up when the call request is made.
+enum PendingShare {
+    static var report = ""
+}
+
+/// Expert side: the call they accepted, for the client's shared report and the summary afterwards.
+enum ExpertActiveCall {
+    static var call: CallRequest?
+}
+
+/// The caller's current call request id, so the rating sheet can show the expert's remedies.
+enum ActiveCall {
+    static var callId = ""
 }
 
 /// Stored at users/{uid}.
@@ -134,6 +153,9 @@ struct ExpertProfile: Identifiable, Equatable {
     var inCall = false
     /// When inCall was last set, so a flag left by a crashed app doesn't keep them busy forever.
     var inCallSinceMillis: Int64 = 0
+    /// Daily hours they usually take sessions, "HH:mm" (India time), set in the Partner app; blank if not set.
+    var availableFrom = ""
+    var availableTo = ""
 
     var id: String { uid }
 
@@ -173,6 +195,8 @@ struct ExpertProfile: Identifiable, Equatable {
         consultationsCompleted = int64(data["consultationsCompleted"])
         inCall = data["inCall"] as? Bool ?? false
         inCallSinceMillis = int64(data["inCallSinceMillis"])
+        availableFrom = data["availableFrom"] as? String ?? ""
+        availableTo = data["availableTo"] as? String ?? ""
     }
 
     var dictionary: [String: Any] {
@@ -181,8 +205,31 @@ struct ExpertProfile: Identifiable, Equatable {
             "specialty": specialty, "experienceYears": experienceYears, "city": city, "bio": bio,
             "online": isOnline, "lastSeenMillis": lastSeenMillis,
             "createdAtMillis": createdAtMillis, "consultationsCompleted": consultationsCompleted,
-            "inCall": inCall, "inCallSinceMillis": inCallSinceMillis
+            "inCall": inCall, "inCallSinceMillis": inCallSinceMillis,
+            "availableFrom": availableFrom, "availableTo": availableTo
         ]
+    }
+
+    /// "back 10 AM" / "back tomorrow 10 AM" for an offline expert, from their usual hours; nil when not set.
+    func backLabel(now: Int64) -> String? {
+        let from = availableFrom.split(separator: ":").compactMap { Int($0) }
+        guard from.count == 2 else { return nil }
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone(identifier: "Asia/Kolkata")!
+        let date = Date(timeIntervalSince1970: TimeInterval(now) / 1000)
+        let nowMinutes = cal.component(.hour, from: date) * 60 + cal.component(.minute, from: date)
+        let to = availableTo.split(separator: ":").compactMap { Int($0) }
+        let endMinutes = to.count == 2 ? to[0] * 60 + to[1] : 24 * 60
+        let time = Self.hourLabel(from[0], from[1])
+        if nowMinutes < from[0] * 60 + from[1] { return "back \(time)" }
+        if nowMinutes < endMinutes { return "back soon" }
+        return "back tomorrow \(time)"
+    }
+
+    /// 10:00 → "10 AM", 18:30 → "6:30 PM".
+    static func hourLabel(_ h: Int, _ m: Int) -> String {
+        let h12 = h % 12 == 0 ? 12 : h % 12
+        return (m == 0 ? "\(h12)" : String(format: "%d:%02d", h12, m)) + (h < 12 ? " AM" : " PM")
     }
 
     /// Switched on and their app checked in within presenceTimeoutMillis of `now`.
@@ -259,48 +306,40 @@ struct CallHistoryEntry: Identifiable {
     }
 }
 
-/// Calls with experts are free for now: prices, the wallet and per-call
-/// cost are hidden everywhere. Flip this to show them again once real
-/// billing exists.
+/// Old per-session prices stay hidden (as on Android); paid minutes go through Wallet / PaidSession.
 enum CallPricing {
     static let paidCalls = false
 }
 
-/// Per-session prices for the (hidden) paid calls — there's no pricing
-/// step for experts yet, so each expert gets one of these placeholder
-/// rates. Same templates and expert → template mapping as the Android app.
-struct ExpertDisplayExtras {
-    let pricePerSession: Int
+/// Rating and reviews shown for an expert, from expertStats/{uid}, which only
+/// the rateSession Cloud Function writes (ratings come only from paid
+/// sessions). 0 until someone has rated them.
+struct ExpertDisplayExtras: Equatable {
+    var rating = 0.0
+    var reviewCount = 0
+    var likes = 0
+    var pricePerSession = 0
 
-    private static let templates = [
-        ExpertDisplayExtras(pricePerSession: 1200),
-        ExpertDisplayExtras(pricePerSession: 1500),
-        ExpertDisplayExtras(pricePerSession: 2000),
-        ExpertDisplayExtras(pricePerSession: 999)
-    ]
+    /// "New" with no ratings, otherwise one decimal ("4.8").
+    var ratingLabel: String { rating <= 0 ? "New" : String(format: "%.1f", rating) }
 
-    /// Deterministic per-expert placeholder — uses Java's String.hashCode
-    /// so an expert gets the same template on iOS and Android.
-    static func forExpert(_ uid: String) -> ExpertDisplayExtras {
-        var hash: Int32 = 0
-        for unit in uid.utf16 { hash = 31 &* hash &+ Int32(unit) }
-        let positive = hash < 0 ? 0 &- hash : hash
-        return templates[Int(positive) % templates.count]
-    }
+    static func forExpert(_ uid: String) -> ExpertDisplayExtras { ExpertStats.shared.stats[uid] ?? ExpertDisplayExtras() }
 }
 
-/// Profile of Ananya, VastuTalks' always-available AI Vastu agent
+/// Profile of Anayra, VastuTalks' always-available AI Vastu agent
 /// (VastuAgent gives her a mind, AgentVoice her voice). No second
 /// account, Firestore signaling or Agora token is needed to call her;
 /// she picks up after a short ring.
 enum AnanyaAgent {
     static let id = "ai-agent-ananya"
-    static let name = "Vastu Expert"
+    static let name = "Anayra"
+    /// Her name in Devanagari, for Hindi strings.
+    static let nameHi = "अनायरा"
     static let specialty = "Residential Vastu"
     /// Seeds her pravatar.cc picture; changing it changes her face.
     static let avatarSeed = "demo-expert-ananya"
     static let rating = 4.9
     static let pricePerSession = 1200
     /// Shows the call button for her on Home and in the chat. Turn off to offer only the chat.
-    static let callEnabled = true
+    static let callEnabled = false
 }

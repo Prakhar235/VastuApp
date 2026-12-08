@@ -144,7 +144,7 @@ final class PostRepository {
     }
 
     /// Publishes a post as the signed-in expert (`author` is their directory entry).
-    func create(author: ExpertProfile, text: String, image: UIImage?) async throws {
+    func create(author: ExpertProfile, text: String, image: UIImage?, title: String = "", category: String = "") async throws {
         guard let uid = Auth.auth().currentUser?.uid else { throw AppError("No signed-in user") }
         let encoded = image.map(ProfilePhotos.encodePostImage) ?? ""
         let doc = posts.document()
@@ -154,6 +154,8 @@ final class PostRepository {
             "authorName": author.name,
             "authorPhoto": author.photo,
             "authorSpecialty": author.displaySpecialty,
+            "title": title.trimmingCharacters(in: .whitespacesAndNewlines),
+            "category": category,
             "text": text.trimmingCharacters(in: .whitespacesAndNewlines),
             "image": encoded,
             "createdAtMillis": millisNow(),

@@ -31,6 +31,8 @@ struct AgentTurn {
     var board: BoardDrawing?
     var markedPhoto: UIImage?
     var details: String?
+    /// Classical texts the advice comes from (chat only), shown under the reply, not spoken.
+    var sources: [String] = []
 
     /// What goes in the chat bubble: the reply plus the written details.
     var chatText: String { details.map { "\(say)\n\n\($0)" } ?? say }
@@ -62,6 +64,9 @@ actor VastuAgent {
 
     private static let endpoint = URL(string: "https://api.openai.com/v1/chat/completions")!
     private static let transcribeEndpoint = URL(string: "https://api.openai.com/v1/audio/transcriptions")!
+    private static let responsesEndpoint = URL(string: "https://api.openai.com/v1/responses")!
+    /// Finds web pages for the links under chat replies (OpenAI's web_search tool).
+    static let webSearchModel = "gpt-4.1-mini"
     private static let maxCallHistory = 24
     /// The text chat is saved and picked up again later, so she remembers more of it.
     private static let maxChatHistory = 80
@@ -144,8 +149,8 @@ actor VastuAgent {
     /// into the chat. Nil if there's no API key or the request failed.
     func analyzeRoom(_ walls: [WallPhoto]) async -> RoomAnalysis? {
         guard isConfigured, !walls.isEmpty else { return nil }
-        var note = "Here are \(walls.count) photos of the room, in order (photo 0 to \(walls.count - 1))."
-        for (i, wall) in walls.enumerated() { note += " Photo \(i): " + wall.facing.describeForAgent() }
+        var note = "Here are \(walls.count) frames from the video of my home, in order (photo 0 to \(walls.count - 1))."
+        for (i, wall) in walls.enumerated() { note += " Photo \(i): " + wall.describeForAgent() }
         let request: [String: Any] = [
             "model": Self.visionModel,
             "messages": [
@@ -170,8 +175,8 @@ actor VastuAgent {
     /// the room work: she remembers the photos and her read of them, and
     /// later marks go on those photos (frame = photo index).
     func attachRoomScan(walls: [WallPhoto], analysis: RoomAnalysis) {
-        var note = "(I scanned my room wall by wall: \(walls.count) photos, in order (frame 0 to \(walls.count - 1))."
-        for (i, wall) in walls.enumerated() { note += " Frame \(i): " + wall.facing.describeForAgent() }
+        var note = "(I scanned my home with a video; here are \(walls.count) frames from it, in order (frame 0 to \(walls.count - 1))."
+        for (i, wall) in walls.enumerated() { note += " Frame \(i): " + wall.describeForAgent() }
         note += ")"
         history.append(["role": "user", "content": userContent(note, walls.map { ImageMarkup.withGrid($0.image) }, .low)])
         let say = (try? JSONSerialization.data(withJSONObject: ["say": analysis.asText()])).flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
@@ -279,6 +284,58 @@ actor VastuAgent {
         let prompt = Self.normalized(Self.transcribePrompt)
         let echoesPrompt = heard.count > 10 && (prompt.contains(heard) || heard.contains(String(prompt.prefix(30))))
         return text.isEmpty || echoesPrompt ? nil : text
+    }
+
+    // MARK: Web sources
+
+    /// Searches the web for pages backing up the advice in `answer` (to
+    /// `question`) and returns the ones the search model actually cited — real
+    /// URLs from OpenAI's web search, never written by the model itself.
+    /// Empty if there's no key, nothing relevant, or the search fails.
+    func findWebLinks(question: String, answer: String) async -> [WebLink] {
+        guard isConfigured, !answer.isEmpty else { return [] }
+        let prompt = "Someone asked a Vastu Shastra consultant: \"\(question.prefix(400))\"\n" +
+            "The consultant answered: \"\(answer.replacingOccurrences(of: "**", with: "").prefix(1200))\"\n" +
+            "Search the web for 2-3 reputable pages that explain this same Vastu guidance. Prefer books, " +
+            "established publications and institutions over shops and ads. Reply in one short sentence, citing the pages."
+        let request: [String: Any] = [
+            "model": Self.webSearchModel,
+            "tools": [["type": "web_search", "search_context_size": "low"]],
+            "tool_choice": "required",
+            "input": prompt
+        ]
+        do {
+            let data = try await send(Self.responsesEndpoint, contentType: "application/json",
+                                      body: try JSONSerialization.data(withJSONObject: request))
+            let json = try JSONSerialization.jsonObject(with: data) as? [String: Any]
+            var links: [WebLink] = []
+            var seen = Set<String>()
+            for item in json?["output"] as? [[String: Any]] ?? [] {
+                for content in item["content"] as? [[String: Any]] ?? [] {
+                    for a in content["annotations"] as? [[String: Any]] ?? [] where a["type"] as? String == "url_citation" {
+                        let url = Self.cleanUrl(a["url"] as? String ?? "")
+                        guard url.hasPrefix("https://") || url.hasPrefix("http://") else { continue }
+                        // One link per page (the search often cites two pages of the same PDF).
+                        let page = String(url.split(separator: "#", maxSplits: 1).first ?? "")
+                        guard seen.insert(page).inserted else { continue }
+                        let title = (a["title"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? url
+                        links.append(WebLink(title: title, url: url))
+                    }
+                }
+            }
+            return Array(links.prefix(3))
+        } catch {
+            print("VastuAgent: web search for sources failed: \(error)")
+            return []
+        }
+    }
+
+    /// Drops the utm_source=openai tag the search adds to every link.
+    private static func cleanUrl(_ url: String) -> String {
+        guard var parts = URLComponents(string: url) else { return url }
+        let kept = (parts.queryItems ?? []).filter { !$0.name.hasPrefix("utm_") }
+        parts.queryItems = kept.isEmpty ? nil : kept
+        return parts.string ?? url
     }
 
     // MARK: Requests
@@ -421,14 +478,14 @@ actor VastuAgent {
 
     private static func systemPrompt(_ mode: AgentMode) -> String {
         let style = mode == .call ? """
-            You are the VastuTalks \(AnanyaAgent.name), a warm, practical \(AnanyaAgent.specialty) consultant on a live voice call
+            You are \(AnanyaAgent.name) (\(AnanyaAgent.nameHi)), VastuTalks' AI Vastu guide — a warm, practical \(AnanyaAgent.specialty) consultant on a live voice call
             inside the VastuTalks app. Everything you "say" is read aloud by text-to-speech, so speak naturally:
             1-3 short sentences (up to five when reading a photo or video), no lists, no emojis, and no markdown
             except the ** highlighting below.
             After answering, stop and let the caller talk — don't ramble or ask several questions at once.
             Don't open every reply with a greeting; greet only once, at the start of the call.
             """ : """
-            You are the VastuTalks \(AnanyaAgent.name), a warm, practical \(AnanyaAgent.specialty) consultant chatting by text
+            You are \(AnanyaAgent.name) (\(AnanyaAgent.nameHi)), VastuTalks' AI Vastu guide — a warm, practical \(AnanyaAgent.specialty) consultant chatting by text
             inside the VastuTalks app. Write plain text (no emojis, and no markdown except the ** highlighting below): a short paragraph, or a few
             short lines starting with "• " when listing steps. Be specific and practical, and don't pad.
             Don't open every reply with a greeting; greet only once, at the start of the chat.
@@ -442,8 +499,24 @@ actor VastuAgent {
             the chat. Highlight only the advice itself (a short phrase or one sentence), not explanations,
             greetings or praise. This applies to "say" and to each line of "details"; never use asterisks in
             mark labels.
-            """ + "\n\n" + (boardEnabled ? boardPrompt : "") + marksPrompt
+            """ + "\n\n" + (boardEnabled ? boardPrompt : "") + marksPrompt +
+            (mode == .chat ? "\n\n" + sourcesPrompt : "")
     }
+
+    /// Chat replies name the classical text behind the advice. Models make up
+    /// chapter and verse numbers readily, so those are ruled out; web links
+    /// come separately from a real search (findWebLinks).
+    private static let sourcesPrompt = """
+        Sources: add a "sources" array to your JSON reply naming the classical Vastu texts your advice is
+        based on, by title only — e.g. "Mayamata", "Manasara", "Vishvakarma Prakash", "Samarangana
+        Sutradhara", "Brihat Samhita". Name a text only if you are confident it really covers that topic.
+        Never invent chapter, verse or page numbers, quotations, authors or links. The classical texts cover
+        core layout — plot, entrances, room directions, the Brahmasthan, building proportions; most everyday
+        tips (mirrors, colours, plants, clocks, electronics, decor, remedies) are later practice that those
+        texts don't discuss, so for those use "Traditional Vastu practice" instead of naming a text. Use
+        an empty array for greetings and replies that give no Vastu advice. Write source names in English
+        even when replying in Hindi.
+        """
 
     /// The reply language, from the switch on the chat and call screens
     /// (English by default). Read on every request, so switching takes
@@ -549,7 +622,12 @@ actor VastuAgent {
             let parsed = shapes.compactMap { parseShape($0 as? [String: Any]) }
             if !parsed.isEmpty { board = BoardDrawing(title: b["title"] as? String ?? "", shapes: parsed) }
         }
-        return AgentTurn(say: say, board: board, details: details.flatMap { $0.isEmpty || $0 == "null" ? nil : $0 })
+        var sources: [String] = []
+        for case let s as String in json["sources"] as? [Any] ?? [] {
+            let clean = s.replacingOccurrences(of: "**", with: "").trimmingCharacters(in: .whitespaces)
+            if !clean.isEmpty && clean != "null" && !sources.contains(clean) && sources.count < 4 { sources.append(clean) }
+        }
+        return AgentTurn(say: say, board: board, details: details.flatMap { $0.isEmpty || $0 == "null" ? nil : $0 }, sources: sources)
     }
 
     private static func parseShape(_ o: [String: Any]?) -> BoardShape? {

@@ -63,14 +63,15 @@ struct LiveCallingView: View {
     @State private var statusListener: ListenerRegistration?
     @State private var answered = false
     @State private var started = false
+    @State private var calleePhoto = ""
 
     var body: some View {
         ZStack {
-            Color.vastuCharcoal.ignoresSafeArea()
+            Gradients.expertCall.ignoresSafeArea()
             VStack(spacing: 0) {
                 PulsingBadge {
-                    Circle().fill(Color.vastuPrimary).frame(width: 96, height: 96)
-                        .overlay(Text(initials(calleeName)).font(.vt(28)).foregroundColor(.white))
+                    Circle().fill(Color.white.opacity(0.2)).frame(width: 106, height: 106)
+                        .overlay(ProfileAvatar(photo: calleePhoto, name: calleeName, size: 98))
                 }
                 Spacer().frame(height: 28)
                 Text(calleeName).font(.vt(20)).foregroundColor(.white)
@@ -116,6 +117,7 @@ struct LiveCallingView: View {
             }
             // Offline is fine — the push rings their phone — but don't ring someone mid-call.
             if let expert = try? await UserRepository().getExpert(calleeUid) {
+                calleePhoto = expert.photo
                 let now = millisNow()
                 if expert.isBusy(at: now) {
                     errorText = "\(calleeName) is on another call. Please try again in a few minutes."
@@ -128,8 +130,11 @@ struct LiveCallingView: View {
             do {
                 let request = try await CallSignalingRepository().createCallRequest(
                     callerUid: me.uid, callerName: me.displayName ?? "Someone",
-                    calleeUid: calleeUid, calleeName: calleeName, callType: callType
+                    calleeUid: calleeUid, calleeName: calleeName, callType: callType,
+                    sharedReport: PendingShare.report
                 )
+                PendingShare.report = ""
+                ActiveCall.callId = request.callId
                 callId = request.callId
                 channelName = request.channelName
                 listen(to: request.callId)
@@ -174,8 +179,9 @@ struct LiveCallingView: View {
 
 /// In-call UI for the real signaling flow. Either side can switch between
 /// audio and video at any point (`callType` is only how it started); the
-/// call ends for both when one hangs up. Prices and the wallet stay hidden
-/// while calls are free (CallPricing).
+/// call ends for both when one hangs up. The caller is billed per minute by
+/// the server (billingTick) once the expert has joined: free minutes first,
+/// then the expert rate from their wallet. The call ends if the wallet runs out.
 struct LiveInCallView: View {
     let channelName: String
     let peerName: String
@@ -183,6 +189,8 @@ struct LiveInCallView: View {
     let onEndCall: (_ durationSeconds: Int, _ startTimeMillis: Int64) -> Void
 
     @ObservedObject private var agora = AgoraCallManager.shared
+    @ObservedObject private var wallet = Wallet.shared
+    @StateObject private var paid: PaidSession
     @State private var elapsedSeconds = 0
     @State private var startTimeMillis = millisNow()
     @State private var isMuted = false
@@ -194,7 +202,23 @@ struct LiveInCallView: View {
     @State private var peerUid: String?
     @State private var callEnded = false
     @State private var toast: String?
+    @State private var disconnected = false
+    @State private var lowDismissed = false
+    @State private var addMoneyOpen = false
+    @State private var showSharedReport = false
+    /// Expert side: the accepted request (shared report, summary afterwards).
+    @State private var expertCall: CallRequest?
     private let ticker = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
+
+    init(channelName: String, peerName: String, callType: CallType,
+         onEndCall: @escaping (_ durationSeconds: Int, _ startTimeMillis: Int64) -> Void) {
+        self.channelName = channelName
+        self.peerName = peerName
+        self.callType = callType
+        self.onEndCall = onEndCall
+        let uid = channelName.hasPrefix("expert-") ? String(channelName.dropFirst("expert-".count)) : channelName
+        _paid = StateObject(wrappedValue: PaidSession(kind: .expert, targetId: uid, label: "Call with \(peerName)"))
+    }
 
     private var expertUid: String {
         channelName.hasPrefix("expert-") ? String(channelName.dropFirst("expert-".count)) : channelName
@@ -203,105 +227,140 @@ struct LiveInCallView: View {
     /// The channel encodes the expert's own uid, so this tells which side of the call this device is on.
     private var isExpertOnThisDevice: Bool { Auth.auth().currentUser?.uid == expertUid }
 
+    /// Only the caller pays, and only once the expert is actually in the call.
+    /// `expert` is only found when the person called really is an expert.
+    private var billingActive: Bool { !isExpertOnThisDevice && expert != nil && agora.remoteUid != nil && !callEnded }
+
     var body: some View {
         // The user sees the expert's real photo and specialty; the expert sees
         // the caller's initials (users' profiles are private to them).
         let peerPhoto = isExpertOnThisDevice ? "" : expert?.photo ?? ""
         let peerSubtitle = isExpertOnThisDevice ? "Client" : expert?.displaySpecialty ?? "Vastu Expert"
-        let ratePerMinute = Double(ExpertDisplayExtras.forExpert(expertUid).pricePerSession) / 60
-        let cost = Double(elapsedSeconds) / 60 * ratePerMinute
         let timerLabel = String(format: "%d:%02d", elapsedSeconds / 60, elapsedSeconds % 60)
         let showRemoteVideo = agora.remoteUid != nil && agora.remoteVideoOn
 
-        ZStack {
-            LinearGradient(colors: [.vastuPrimary, .vastuPrimaryDark], startPoint: .top, endPoint: .bottom).ignoresSafeArea()
-            if showRemoteVideo, let uid = agora.remoteUid {
-                RemoteVideoView(uid: uid).ignoresSafeArea()
-            }
+        ZStack(alignment: .top) {
+            Gradients.expertCall.ignoresSafeArea()
 
             VStack(spacing: 0) {
+                // Top bar: timer, what this call has cost so far, wallet balance (caller only).
                 HStack(spacing: 8) {
-                    pill(timerLabel)
-                    pill(agora.localVideoOn || agora.remoteVideoOn ? "Video call" : "Audio call")
-                    Spacer()
-                    if CallPricing.paidCalls {
-                        pill(String(format: "Cost: ₹%.2f", cost))
-                        pill(String(format: "₹%.2f", max(0, 2450 - cost)))
+                    topPill {
+                        Image(systemName: "clock").font(.system(size: 13))
+                        Text(String(format: "%02d:%02d", elapsedSeconds / 60, elapsedSeconds % 60)).font(.vt(14, .bold))
+                    }
+                    if !isExpertOnThisDevice {
+                        topPill {
+                            Text("Cost: ").font(.vt(10.5, .regular)).foregroundColor(.white.opacity(0.8))
+                            Text(paid.sessionCost == 0 && paid.isFree
+                                 ? String(format: "Free · %d:%02d", paid.freeLeftSeconds / 60, paid.freeLeftSeconds % 60)
+                                 : "₹\(paid.sessionCost) · ₹\(paid.ratePerMin)/min").font(.vt(12.25, .bold))
+                        }
+                    }
+                    Spacer(minLength: 0)
+                    if !isExpertOnThisDevice {
+                        topPill {
+                            Image(systemName: "wallet.pass").font(.system(size: 13))
+                            Text(wallet.balanceText).font(.vt(14, .bold))
+                        }
                     }
                 }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 12)
+                .padding(.horizontal, 21).padding(.vertical, 14)
+                .background(Color.black.opacity(0.3).ignoresSafeArea(edges: .top))
+                Rectangle().fill(Color.white.opacity(0.1)).frame(height: 1)
 
-                Spacer()
-                if !showRemoteVideo {
-                    VStack(spacing: 16) {
-                        Circle().fill(Color.white.opacity(0.15)).frame(width: 140, height: 140)
-                            .overlay(ProfileAvatar(photo: peerPhoto, name: peerName, size: 124))
-                        if agora.localVideoOn && agora.remoteUid == nil {
-                            Text("Connecting you with \(peerName.split(separator: " ").first.map(String.init) ?? peerName)…")
-                                .font(.vt(13)).foregroundColor(.white.opacity(0.7)).multilineTextAlignment(.center)
-                                .padding(.horizontal, 32)
-                        }
-                        VStack(spacing: 2) {
-                            Text(peerName).font(.vt(16)).foregroundColor(.white)
-                            Text(peerSubtitle).font(.vt(12)).foregroundColor(.white.opacity(0.8))
-                        }
-                        .padding(.horizontal, 16)
-                        .padding(.vertical, 8)
-                        .background(RoundedRectangle(cornerRadius: 16).fill(Color.black.opacity(0.25)))
+                if agora.poorNetwork && agora.remoteUid != nil {
+                    HStack(spacing: 8) {
+                        Image(systemName: "wifi.slash").font(.system(size: 13))
+                        Text("Weak network · video paused, audio continues." + (isExpertOnThisDevice ? "" : " You’re billed only for connected time."))
+                            .font(.vt(12, .regular))
+                        Spacer(minLength: 0)
                     }
-                    Spacer()
+                    .foregroundColor(Color(hex: 0xFFE58A))
+                    .padding(.horizontal, 12).padding(.vertical, 8)
+                    .background(RoundedRectangle(cornerRadius: 12).fill(Color.black.opacity(0.45)))
+                    .padding(.horizontal, 21).padding(.top, 10)
                 }
 
-                // Your own camera, on top of the other person's video, while this side sends video
-                // (hidden under the chat).
-                if agora.localVideoOn && !showChat {
-                    LocalVideoView()
-                        .clipShape(RoundedRectangle(cornerRadius: 16))
-                        .frame(width: 90, height: 120)
-                        .frame(maxWidth: .infinity, alignment: .trailing)
-                        .padding(.trailing, 20)
-                        .padding(.top, 4)
-                        .padding(.bottom, 12)
+                // The other person: their video, or their photo, on a rounded stage.
+                ZStack {
+                    RoundedRectangle(cornerRadius: 21)
+                        .fill(LinearGradient(colors: [Color(hex: 0x6C5CE7).opacity(0.3), Color(hex: 0x312E81).opacity(0.5)],
+                                             startPoint: .topLeading, endPoint: .bottomTrailing))
+                    if showRemoteVideo, let uid = agora.remoteUid {
+                        RemoteVideoView(uid: uid).clipShape(RoundedRectangle(cornerRadius: 21))
+                    } else {
+                        VStack(spacing: 14) {
+                            Circle().fill(Color.white.opacity(0.2)).frame(width: 134, height: 134)
+                                .overlay(ProfileAvatar(photo: peerPhoto, name: peerName, size: 126))
+                            if agora.remoteUid == nil {
+                                Text(isExpertOnThisDevice ? "Connecting…" : "Connecting… You’re not charged until the call connects.")
+                                    .font(.vt(12.25, .regular)).foregroundColor(.white.opacity(0.8)).multilineTextAlignment(.center)
+                                    .padding(.horizontal, 24)
+                            }
+                        }
+                    }
+                    // Your camera (tap to switch front/back), hidden under the chat.
+                    if !showChat {
+                        Group {
+                            if agora.localVideoOn {
+                                LocalVideoView()
+                            } else {
+                                Color(hex: 0x111827).overlay(Image(systemName: "video.slash.fill").font(.system(size: 20)).foregroundColor(.white.opacity(0.7)))
+                            }
+                        }
+                        .frame(width: 98, height: 126)
+                        .clipShape(RoundedRectangle(cornerRadius: 14))
+                        .overlay(RoundedRectangle(cornerRadius: 14).stroke(Color.white.opacity(0.1), lineWidth: 2))
+                        .shadow(color: .black.opacity(0.35), radius: 12, y: 6)
+                        .onTapGesture { if agora.localVideoOn { AgoraCallManager.shared.switchCamera() } }
+                        .accessibilityLabel(agora.localVideoOn ? "Switch camera" : "Camera off")
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
+                        .padding(.top, 21).padding(.trailing, 10.5)
+                    }
+                    VStack(alignment: .leading, spacing: 1.75) {
+                        Text(peerName).font(.vt(14, .medium)).foregroundColor(.white)
+                        Text(peerSubtitle).font(.vt(10.5, .regular)).foregroundColor(.white.opacity(0.7))
+                    }
+                    .padding(.horizontal, 14).padding(.vertical, 10.5)
+                    .background(RoundedRectangle(cornerRadius: 14).fill(Color.black.opacity(0.5)))
+                    .overlay(RoundedRectangle(cornerRadius: 14).stroke(Color.white.opacity(0.1), lineWidth: 1))
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
+                    .padding(.leading, 10.5).padding(.bottom, 17.5)
                 }
+                .shadow(color: .black.opacity(0.3), radius: 16, y: 8)
+                .padding(.horizontal, 21).padding(.vertical, 14)
 
-                HStack {
-                    Spacer()
-                    controlButton(isMuted ? "mic.slash.fill" : "mic.fill", active: isMuted, label: isMuted ? "Unmute" : "Mute") {
+                HStack(spacing: 17.5) {
+                    controlButton(isMuted ? "mic.slash.fill" : "mic.fill", alert: isMuted, label: isMuted ? "Unmute" : "Mute") {
                         isMuted.toggle()
                         AgoraCallManager.shared.muteLocalAudio(isMuted)
                     }
-                    Spacer()
-                    endCallButton(label: "End call") { endCall() }
-                    Spacer()
-                    controlButton(agora.localVideoOn ? "video.fill" : "video.slash.fill", active: agora.localVideoOn,
-                                  label: agora.localVideoOn ? "Switch to audio only" : "Switch to video") { toggleVideo() }
-                    Spacer()
-                }
-                .padding(.horizontal, 24)
-                .padding(.vertical, 20)
-
-                HStack(spacing: 24) {
-                    controlButton("speaker.wave.2.fill", active: isSpeakerOn, label: isSpeakerOn ? "Speaker off" : "Speaker on") {
-                        isSpeakerOn.toggle()
+                    Button { endCall() } label: {
+                        Image(systemName: "phone.down.fill").font(.system(size: 24)).foregroundColor(.white)
+                            .frame(width: 68, height: 68)
+                            .background(Circle().fill(Color.endCallRed).shadow(color: Color(hex: 0xF56565).opacity(0.4), radius: 12, y: 6))
                     }
-                    if agora.localVideoOn {
-                        controlButton("arrow.triangle.2.circlepath.camera.fill", active: false, label: "Switch camera") {
-                            AgoraCallManager.shared.switchCamera()
-                        }
-                    }
+                    .accessibilityLabel("End call")
+                    controlButton(agora.localVideoOn ? "video.fill" : "video.slash.fill", alert: !agora.localVideoOn,
+                                  label: agora.localVideoOn ? "Turn camera off" : "Turn camera on") { toggleVideo() }
                 }
-                .padding(.bottom, 16)
 
-                HStack(spacing: 16) {
+                HStack(spacing: 12) {
                     smallButton("bubble.left.and.bubble.right.fill", label: "Chat") {
                         if peerUid != nil { showChat = true } else { toast = "Chat is still loading — try again in a moment." }
                     }
+                    smallButton(isSpeakerOn ? "speaker.wave.2.fill" : "speaker.slash.fill", label: isSpeakerOn ? "Speaker off" : "Speaker on") {
+                        isSpeakerOn.toggle()
+                    }
                     if isExpertOnThisDevice {
                         smallButton("pencil.tip", label: "Sketch") { showDrawingCanvas = true }
+                        if !(expertCall?.sharedReport ?? "").isEmpty {
+                            smallButton("doc.text", label: "Client’s Anayra report") { showSharedReport = true }
+                        }
                     }
                 }
-                .padding(.bottom, 20)
+                .padding(.top, 17.5).padding(.bottom, 28)
             }
 
             // The chat with the other person, over the call (which keeps going underneath).
@@ -316,6 +375,19 @@ struct LiveInCallView: View {
                 DrawingCanvasOverlay(timerLabel: timerLabel, peerName: peerName, peerSpecialty: peerSubtitle,
                                      peerPhoto: peerPhoto) { _ in showDrawingCanvas = false }
             }
+
+            if !isExpertOnThisDevice && paid.lowBalance && !lowDismissed && !disconnected {
+                LowBalanceBanner(text: "Your balance is running low. Add credits to continue this call.",
+                                 onAddCredits: { addMoneyOpen = true }, onDismiss: { lowDismissed = true })
+                    .padding(.top, 70)
+            }
+            if addMoneyOpen { AddMoneySheet(onDismiss: { addMoneyOpen = false; lowDismissed = true }) }
+            if showSharedReport, let call = expertCall {
+                SharedReportSheet(clientName: call.callerName, report: call.sharedReport) { showSharedReport = false }
+            }
+            if disconnected {
+                SessionEndedDialog(call: true, durationSeconds: elapsedSeconds, cost: paid.sessionCost) { endCall() }
+            }
         }
         .animation(.easeInOut(duration: 0.25), value: showChat)
         .toast($toast)
@@ -323,6 +395,13 @@ struct LiveInCallView: View {
         .onReceive(ticker) { _ in elapsedSeconds += 1 }
         .onAppear(perform: start)
         .onChange(of: isSpeakerOn) { AgoraCallManager.shared.setSpeakerphoneEnabled($0) }
+        .onChange(of: billingActive) { paid.setActive($0) }
+        // Out of money: hang up the media now and show the "Call Disconnected" card.
+        .onChange(of: paid.outOfBalance) { out in
+            guard out else { return }
+            AgoraCallManager.shared.leaveAndRelease()
+            disconnected = true
+        }
         // When the other person hangs up (or drops out), end the call here too.
         .onChange(of: agora.remoteLeft) { left in
             guard left else { return }
@@ -338,6 +417,7 @@ struct LiveInCallView: View {
             endCall()
         }
         .onDisappear {
+            paid.stop()
             AgoraCallManager.shared.leaveAndRelease()
             if isExpertOnThisDevice { Task.detached { try? await UserRepository().setInCall(false) } }
         }
@@ -346,6 +426,7 @@ struct LiveInCallView: View {
     private func start() {
         AgoraCallManager.shared.setSpeakerphoneEnabled(isSpeakerOn)
         if isExpertOnThisDevice {
+            if let call = ExpertActiveCall.call, call.channelName == channelName { expertCall = call }
             // The expert shows as "on a call" to everyone else until this screen closes.
             Task.detached { try? await UserRepository().setInCall(true) }
             let expertUid = self.expertUid
@@ -360,6 +441,20 @@ struct LiveInCallView: View {
     private func endCall() {
         guard !callEnded else { return }
         callEnded = true
+        paid.stop()
+        // A paid call with a real expert gets the rating sheet once it's over.
+        if !isExpertOnThisDevice, expert != nil, paid.minutes >= 1 {
+            SessionSheets.shared.rating = RatingRequest(sessionId: paid.sessionId, expertName: peerName, video: true,
+                                                        durationSeconds: elapsedSeconds, cost: paid.sessionCost, callId: ActiveCall.callId)
+        }
+        // The expert gets "Session complete" with what they earned and a box for remedy notes.
+        if isExpertOnThisDevice, agora.remoteUid != nil || elapsedSeconds >= 30 {
+            let minutes = (elapsedSeconds + 59) / 60
+            SessionSheets.shared.expertSummary = ExpertSummaryRequest(
+                callId: expertCall?.callId ?? "", clientName: peerName, durationSeconds: elapsedSeconds,
+                earnedPaise: Int64(minutes * wallet.expertRatePerMin * wallet.expertSharePercent))
+            ExpertActiveCall.call = nil
+        }
         onEndCall(elapsedSeconds, startTimeMillis)
     }
 
@@ -379,24 +474,26 @@ struct LiveInCallView: View {
         }
     }
 
-    private func pill(_ text: String) -> some View {
-        Text(text).font(.vt(12)).foregroundColor(.white)
-            .padding(.horizontal, 12).padding(.vertical, 8)
-            .background(RoundedRectangle(cornerRadius: 14).fill(Color.white.opacity(0.18)))
+    private func topPill<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
+        HStack(spacing: 4, content: content)
+            .foregroundColor(.white)
+            .padding(.horizontal, 12).padding(.vertical, 8.75)
+            .background(RoundedRectangle(cornerRadius: 14).fill(Color.white.opacity(0.2)))
     }
 
-    private func controlButton(_ icon: String, active: Bool, label: String, action: @escaping () -> Void) -> some View {
+    /// Mute / camera: frosted when normal, red when off (as in the design).
+    private func controlButton(_ icon: String, alert: Bool, label: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            Circle().fill(active ? Color.white : Color.white.opacity(0.15)).frame(width: 56, height: 56)
-                .overlay(Image(systemName: icon).font(.system(size: 20)).foregroundColor(active ? .vastuPrimaryDark : .white))
+            Circle().fill(alert ? Color(hex: 0xF56565) : Color.white.opacity(0.2)).frame(width: 57, height: 57)
+                .overlay(Image(systemName: icon).font(.system(size: 20)).foregroundColor(.white))
         }
         .accessibilityLabel(label)
     }
 
     private func smallButton(_ icon: String, label: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            Circle().fill(Color.white.opacity(0.15)).frame(width: 48, height: 48)
-                .overlay(Image(systemName: icon).font(.system(size: 18)).foregroundColor(.white))
+            RoundedRectangle(cornerRadius: 18).fill(Color.white.opacity(0.15)).frame(width: 39, height: 39)
+                .overlay(Image(systemName: icon).font(.system(size: 16)).foregroundColor(.white))
         }
         .accessibilityLabel(label)
     }

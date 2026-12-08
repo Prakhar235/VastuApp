@@ -1,5 +1,7 @@
 import AVFoundation
+import PhotosUI
 import SwiftUI
+import UniformTypeIdentifiers
 
 /// Colours of the scan screens, beyond CallTones.
 enum ScanTones {
@@ -22,21 +24,29 @@ extension Severity {
     }
 }
 
-/// The guided room scan: one photo of each wall (North, East, South, West,
-/// in that order; any can be skipped), then Ananya's read of the whole
-/// room — a score, each thing she found marked on its photo, and for
-/// things that should move, where to (see RoomResultView).
+/// The home scan: a video walk-through from the main door (or a video or
+/// photo from the gallery), then Anayra's read of it — a score, each thing
+/// she found marked on the frame it's in, and for things that should move,
+/// where to (see RoomResultView).
+///
+/// The model can't watch video, so while recording the screen hands in a
+/// frame every few seconds (addFrame) along with the compass direction at
+/// that moment; those frames are what she reads.
 @MainActor
 final class RoomScanViewModel: ObservableObject {
     enum Stage { case capture, analyzing, result, map, failed }
 
-    static let wallOrder: [CompassDirection] = [.n, .e, .s, .w]
+    /// Frames sent to the model: enough to cover a home, few enough to stay quick.
+    static let maxSent = 10
+    /// Frames held while recording before halving them.
+    private static let maxHeld = 20
 
     @Published private(set) var stage = Stage.capture
-    /// Index into wallOrder of the wall being photographed.
-    @Published private(set) var step = 0
-    @Published private(set) var photos: [CompassDirection: WallPhoto] = [:]
-    @Published private(set) var skipped: Set<CompassDirection> = []
+    @Published private(set) var recording = false
+    /// Seconds recorded so far, for the REC timer.
+    @Published var recordSeconds = 0
+    /// How many times the frames held have been halved; the screen samples half as often after each.
+    @Published private(set) var thinnings = 0
     @Published private(set) var analysis: RoomAnalysis?
     /// The finding shown on the map.
     @Published private(set) var mapFinding: RoomFinding?
@@ -45,13 +55,14 @@ final class RoomScanViewModel: ObservableObject {
     private var analyzeTask: Task<Void, Never>?
     /// The current analysis is already in the chat.
     private var sentToChat = false
-    /// Photos of a saved report being viewed again (they aren't in `photos`).
+    /// Photos of a saved report being viewed again.
     private var savedWalls: [WallPhoto]?
+    /// Frames taken so far while recording.
+    private var held: [WallPhoto] = []
+    /// The frames sent for analysis, in order; findings refer to them by index.
+    @Published private var frames: [WallPhoto] = []
 
-    var currentWall: CompassDirection { Self.wallOrder[step] }
-
-    /// The photos sent for analysis, in wall order; findings refer to them by index.
-    var walls: [WallPhoto] { savedWalls ?? Self.wallOrder.compactMap { photos[$0] } }
+    var walls: [WallPhoto] { savedWalls ?? frames }
 
     /// Shows a report saved with the chat, as it was.
     func showSaved(_ scan: RoomScanHandoff.Scan) {
@@ -61,35 +72,45 @@ final class RoomScanViewModel: ObservableObject {
         stage = .result
     }
 
-    func goToWall(_ direction: CompassDirection) {
-        step = Self.wallOrder.firstIndex(of: direction) ?? 0
+    func startRecording() {
+        held = []
+        thinnings = 0
+        recordSeconds = 0
+        recording = true
     }
 
-    func onPhoto(_ photo: WallPhoto) {
-        photos[currentWall] = photo
-        skipped.remove(currentWall)
-        advance()
-    }
-
-    func skip() {
-        if photos[currentWall] == nil { skipped.insert(currentWall) }
-        advance()
-    }
-
-    /// Next wall still to do, or the analysis once every wall is photographed or skipped.
-    private func advance() {
-        let count = Self.wallOrder.count
-        let next = (1...count).map { (step + $0) % count }
-            .first { photos[Self.wallOrder[$0]] == nil && !skipped.contains(Self.wallOrder[$0]) }
-        if let next = next {
-            step = next
-        } else if !photos.isEmpty {
-            analyze()
+    /// One frame from the live camera while recording.
+    func addFrame(_ frame: WallPhoto) {
+        guard recording else { return }
+        held.append(frame)
+        if held.count >= Self.maxHeld { // a long walk: keep every other one and sample half as often
+            held = held.enumerated().filter { $0.offset % 2 == 0 }.map(\.element)
+            thinnings += 1
         }
     }
 
+    /// Stops recording and analyses what was recorded.
+    func stopRecording() {
+        guard recording else { return }
+        recording = false
+        analyzeFrames(held)
+    }
+
+    /// Stops recording without analysing (e.g. closed mid-recording).
+    func cancelRecording() {
+        recording = false
+        held = []
+    }
+
+    /// Analyses these frames (from a recording or an uploaded video or photo).
+    func analyzeFrames(_ all: [WallPhoto]) {
+        guard !all.isEmpty else { return }
+        frames = Self.evenly(all, Self.maxSent)
+        analyze()
+    }
+
     func analyze() {
-        guard !photos.isEmpty else { return }
+        guard !walls.isEmpty else { return }
         stage = .analyzing
         analyzeTask?.cancel()
         let walls = self.walls
@@ -104,7 +125,7 @@ final class RoomScanViewModel: ObservableObject {
         }
     }
 
-    /// Back to taking photos, keeping the ones already taken.
+    /// Back to the camera, keeping the last frames for "Try again".
     func backToCapture() {
         analyzeTask?.cancel()
         stage = .capture
@@ -117,22 +138,21 @@ final class RoomScanViewModel: ObservableObject {
 
     func closeMap() { stage = .result }
 
-    /// Starts over with no photos, e.g. after moving things around.
+    /// Starts over with nothing recorded, e.g. after moving things around.
     func rescan() {
         analyzeTask?.cancel()
-        photos = [:]
-        skipped = []
+        cancelRecording()
+        frames = []
         savedWalls = nil
         analysis = nil
         mapFinding = nil
-        step = 0
         stage = .capture
     }
 
-    /// Where a finished scan goes instead of the chat, e.g. into a call with Ananya.
+    /// Where a finished scan goes instead of the chat, e.g. into a call with Anayra.
     var onHandOff: ((RoomScanHandoff.Scan) -> Void)?
 
-    /// Sends the scan to the chat with Ananya (once); false if there's nothing to send.
+    /// Sends the scan to the chat with Anayra (once); false if there's nothing to send.
     func handOffToChat() -> Bool {
         guard let result = analysis else { return false }
         if !sentToChat {
@@ -142,10 +162,16 @@ final class RoomScanViewModel: ObservableObject {
         sentToChat = true
         return true
     }
+
+    /// `count` items spread evenly over `list`, first and last included.
+    private static func evenly<T>(_ list: [T], _ count: Int) -> [T] {
+        guard list.count > count else { return list }
+        return (0..<count).map { list[$0 * (list.count - 1) / (count - 1)] }
+    }
 }
 
-/// The guided room scan: photograph each wall with the live compass showing
-/// which way the camera faces, then see Ananya's read of the room and, for
+/// The home scan: record a walk-through video with the live compass showing
+/// which way the camera faces, then see Anayra's read of it and, for
 /// anything that should move, where to.
 struct RoomScanView: View {
     let onClose: () -> Void
@@ -217,6 +243,14 @@ struct RoomReportView: View {
 
 // MARK: - Capture
 
+/// A frame is taken from the preview this often while recording (doubling after each thinning).
+private let frameEverySeconds = 2.5
+/// Recording stops by itself after this long.
+private let maxRecordSeconds = 3 * 60
+private let frameMaxSide: CGFloat = 1024
+
+/// Full-bleed camera as in the design: the title (or REC timer), a "Facing …"
+/// chip, frame corners, the hint and Upload / record / Flip at the bottom.
 private struct CaptureStage: View {
     @ObservedObject var vm: RoomScanViewModel
     let onClose: () -> Void
@@ -224,205 +258,254 @@ private struct CaptureStage: View {
     @StateObject private var viewfinder = ViewfinderModel()
     @StateObject private var heading = CameraHeading()
     @State private var hasCamera = AVCaptureDevice.authorizationStatus(for: .video) == .authorized
-    @State private var capturing = false
     @State private var picking = false
+    @State private var loadingUpload = false
     @State private var toast: String?
-
-    /// Within this many degrees of the wall's direction counts as facing it.
-    private let onTarget = 20.0
+    @State private var recordStarted = Date()
+    @State private var lastFrameAt = -Double.infinity
+    private let ticker = Timer.publish(every: 0.25, on: .main, in: .common).autoconnect()
 
     var body: some View {
-        let wall = vm.currentWall
-        VStack(spacing: 0) {
-            HStack(spacing: 12) {
-                RoundIconButton(icon: "chevron.left", label: tr("Back", "वापस"), action: onClose)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(tr("Room scan", "कमरा स्कैन")).font(.vt(18)).foregroundColor(CallTones.textPrimary)
-                    Text(tr("Wall \(vm.step + 1) / 4 · one photo of each wall", "दीवार \(vm.step + 1) / 4 · हर दीवार की एक फ़ोटो"))
-                        .font(.vt(13, .medium)).foregroundColor(CallTones.textMuted)
+        ZStack {
+            RadialGradient(colors: [Color(hex: 0x2A2547), Color(hex: 0x0B0A14)], center: .center, startRadius: 0, endRadius: 600)
+                .ignoresSafeArea()
+            if hasCamera {
+                CameraViewfinder(model: viewfinder).ignoresSafeArea()
+            } else {
+                VStack(spacing: 8) {
+                    Image(systemName: "camera").font(.system(size: 24)).foregroundColor(.white.opacity(0.6))
+                    Text(tr("Camera unavailable here. Allow camera access, or upload a video of your home.",
+                            "कैमरा उपलब्ध नहीं। कैमरा की अनुमति दें, या अपने घर का वीडियो अपलोड करें।"))
+                        .font(.vt(12, .regular)).foregroundColor(.white.opacity(0.6)).multilineTextAlignment(.center).lineSpacing(3)
+                    PillButton(label: tr("Allow camera", "कैमरा चालू करें"), action: askCamera).padding(.top, 8)
                 }
-                Spacer()
-                LanguageSwitch()
+                .padding(.horizontal, 40)
             }
-            .padding(.horizontal, 16)
-            .padding(.top, 12)
-            .padding(.bottom, 8)
+            LinearGradient(stops: [
+                .init(color: .black.opacity(0.55), location: 0), .init(color: .clear, location: 0.22),
+                .init(color: .clear, location: 0.62), .init(color: .black.opacity(0.75), location: 1)
+            ], startPoint: .top, endPoint: .bottom)
+            .ignoresSafeArea()
+            .allowsHitTesting(false)
 
-            WallProgress(vm: vm)
-
-            ZStack {
-                RoundedRectangle(cornerRadius: 24).fill(CallTones.surface)
-                if hasCamera {
-                    CameraViewfinder(model: viewfinder)
-                } else {
-                    VStack(spacing: 16) {
-                        Text(tr("Allow the camera to photograph each wall with its compass direction.",
-                                "हर दीवार की फ़ोटो दिशा के साथ लेने के लिए कैमरा चालू करें।"))
-                            .font(.vt(15, .medium)).foregroundColor(CallTones.textPrimary).multilineTextAlignment(.center)
-                        PillButton(label: tr("Allow camera", "कैमरा चालू करें")) {
-                            AVCaptureDevice.requestAccess(for: .video) { granted in
-                                DispatchQueue.main.async {
-                                    hasCamera = granted
-                                    if !granted { toast = tr("Turn on camera access for Vastu Talks in Settings.", "सेटिंग्स में Vastu Talks के लिए कैमरा चालू करें।") }
-                                }
-                            }
-                        }
-                    }
-                    .padding(24)
+            VStack(spacing: 0) {
+                topBar
+                facingChip.padding(.top, 22)
+                ZStack {
+                    ScanCorners()
+                    if loadingUpload { ProgressView().tint(.white).scaleEffect(1.8) }
                 }
-
-                CompassDial(heading: heading.degrees)
-
-                VStack {
-                    HStack {
-                        aimPill(wall)
-                        Spacer()
-                        if heading.degrees != nil {
-                            OverlayPill(text: heading.isUpright ? tr("Phone upright", "फ़ोन सीधा") : tr("Hold phone upright", "फ़ोन सीधा रखें"),
-                                        color: heading.isUpright ? CallTones.textPrimary : ScanTones.minor, showCheck: heading.isUpright)
-                        }
-                    }
-                    Spacer()
-                    Text(tr("Stand facing the \(wall.localName) wall and fit the whole wall in the frame",
-                            "\(wall.localName) वाली दीवार के सामने खड़े होकर पूरी दीवार फ़्रेम में लें"))
-                        .font(.vt(14, .medium)).foregroundColor(CallTones.textPrimary).lineSpacing(3)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.horizontal, 14).padding(.vertical, 10)
-                        .background(RoundedRectangle(cornerRadius: 14).fill(ScanTones.scrim))
-                }
-                .padding(14)
-
-                if capturing {
-                    ProgressView().tint(.white).scaleEffect(1.8)
-                }
+                .padding(.horizontal, 36).padding(.vertical, 24)
+                .frame(maxHeight: .infinity)
+                bottomControls
             }
-            .clipShape(RoundedRectangle(cornerRadius: 24))
-            .padding(.horizontal, 16)
-
-            if !vm.photos.isEmpty {
-                Button { vm.analyze() } label: {
-                    Text(tr("Analyse now with \(vm.photos.count) of 4 walls", "\(vm.photos.count) / 4 दीवारों के साथ अभी विश्लेषण करें"))
-                        .font(.vt(14, .semibold)).foregroundColor(Color(hex: 0xB9A6FF))
-                        .padding(.horizontal, 12).padding(.vertical, 8)
-                }
-                .padding(.top, 10)
-            }
-
-            HStack {
-                SquareButton(action: { picking = true }) {
-                    Image(systemName: "photo.on.rectangle").font(.system(size: 20)).foregroundColor(CallTones.textPrimary)
-                }
-                .accessibilityLabel(tr("Pick from gallery", "गैलरी से चुनें"))
-                Spacer()
-                let canShoot = hasCamera && viewfinder.isReady && !capturing
-                Button(action: shoot) {
-                    Circle().fill(hasCamera && viewfinder.isReady ? Color.vastuPrimary : ScanTones.track)
-                        .frame(width: 64, height: 64)
-                        .padding(6)
-                        .overlay(Circle().stroke(CallTones.textPrimary, lineWidth: 4))
-                }
-                .disabled(!canShoot)
-                .accessibilityLabel(tr("Take photo", "फ़ोटो लें"))
-                Spacer()
-                SquareButton(action: { vm.skip() }) {
-                    Text(tr("Skip", "छोड़ें")).font(.vt(13, .medium)).foregroundColor(CallTones.textMuted)
-                }
-            }
-            .padding(.horizontal, 36)
-            .padding(.vertical, 16)
         }
         .toast($toast)
         .onAppear { heading.start() }
-        .onDisappear { heading.stop() }
+        .onDisappear { heading.stop(); vm.cancelRecording() }
+        .onReceive(ticker) { _ in tick() }
         .sheet(isPresented: $picking) {
-            PhotoLibraryPicker { photo in
+            ScanUploadPicker { frames in
                 picking = false
-                guard let photo = photo else { return }
-                // A gallery photo is taken to show the wall being asked for, unless it saved its own heading.
-                let facing = photo.exifHeading.map { PhotoFacing(degrees: $0, source: .photo) }
-                    ?? PhotoFacing(degrees: vm.currentWall.degrees, source: .caller)
-                vm.onPhoto(WallPhoto(image: photo.image, facing: facing))
+                loadingUpload = false
+                guard let frames = frames else { return }
+                if frames.isEmpty {
+                    toast = tr("Couldn't open that file — pick another one.", "यह फ़ाइल खुल नहीं पाई — कोई दूसरी चुनें।")
+                } else {
+                    vm.analyzeFrames(frames)
+                }
+            } onLoading: {
+                loadingUpload = true
             }
             .ignoresSafeArea()
         }
     }
 
-    private func aimPill(_ wall: CompassDirection) -> some View {
-        guard let heading = heading.degrees else {
-            return OverlayPill(text: tr("No compass — face the \(wall.localName) wall", "कम्पास नहीं — \(wall.localName) की दीवार की ओर मुड़ें"),
-                               color: ScanTones.minor, showCheck: false)
-        }
-        // How far the camera is clockwise of the wall, from -180 to 180 (positive = turned too far right).
-        let off = (heading - wall.degrees + 540).truncatingRemainder(dividingBy: 360) - 180
-        if abs(off) <= onTarget {
-            return OverlayPill(text: tr("Compass on target", "कम्पास सटीक"), color: ScanTones.goodText, showCheck: true)
-        }
-        let degrees = Int(abs(off).rounded())
-        return OverlayPill(text: off > 0 ? tr("Turn left \(degrees)°", "बाएँ मुड़ें \(degrees)°") : tr("Turn right \(degrees)°", "दाएँ मुड़ें \(degrees)°"),
-                           color: ScanTones.minor, showCheck: false)
-    }
-
-    private func shoot() {
-        guard !capturing, viewfinder.isReady else { return }
-        capturing = true
-        let at = heading.degrees
-        Task {
-            let image = await viewfinder.takePhoto()
-            capturing = false
-            guard let image = image else {
-                toast = tr("Couldn't take the photo — try again.", "फ़ोटो नहीं खिंची — फिर से कोशिश करें।")
-                return
+    private var topBar: some View {
+        HStack {
+            RoundIconButton(icon: "xmark", label: tr("Close", "बंद करें")) {
+                vm.cancelRecording()
+                onClose()
             }
-            let facing = at.map { PhotoFacing(degrees: $0, source: .compass) }
-                ?? PhotoFacing(degrees: vm.currentWall.degrees, source: .caller)
-            vm.onPhoto(WallPhoto(image: image, facing: facing))
+            Spacer()
+            if vm.recording {
+                HStack(spacing: 7) {
+                    Circle().fill(Color.white).frame(width: 7, height: 7)
+                    Text(String(format: "REC %02d:%02d", vm.recordSeconds / 60, vm.recordSeconds % 60))
+                        .font(.vt(12, .bold)).foregroundColor(.white)
+                }
+                .padding(.horizontal, 12).padding(.vertical, 6)
+                .background(Capsule().fill(Color(hex: 0xEF4444)))
+            } else {
+                Text(tr("Scan your home", "अपना घर स्कैन करें")).font(.vt(14, .semibold)).foregroundColor(.white)
+            }
+            Spacer()
+            Color.clear.frame(width: 38, height: 38)
         }
+        .padding(.horizontal, 16).padding(.top, 8)
     }
-}
 
-/// The four walls, done / current / to do; tap one to (re)take it.
-private struct WallProgress: View {
-    @ObservedObject var vm: RoomScanViewModel
+    private var facingChip: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "safari").font(.system(size: 13)).foregroundColor(.vastuSun)
+            Text(facingNow().map { tr("Facing ", "दिशा: ") + CompassDirection.of(degrees: $0.degrees).localName + " · \(Int($0.degrees.rounded()) % 360)°" }
+                 ?? tr("No compass — \(AnanyaAgent.name) will judge from the video", "कम्पास नहीं — \(AnanyaAgent.nameHi) वीडियो से अंदाज़ा लगाएँगी"))
+                .font(.vt(11, .semibold)).foregroundColor(.white)
+        }
+        .padding(.horizontal, 12).padding(.vertical, 6)
+        .background(Capsule().fill(Color.white.opacity(0.14)))
+    }
 
-    var body: some View {
-        HStack(spacing: 8) {
-            ForEach(RoomScanViewModel.wallOrder, id: \.self) { direction in
-                let done = vm.photos[direction] != nil
-                let current = direction == vm.currentWall
-                let skipped = vm.skipped.contains(direction)
-                Button { vm.goToWall(direction) } label: {
-                    VStack(spacing: 6) {
-                        Capsule().fill(current ? Color.vastuPrimary : done ? ScanTones.good : ScanTones.track).frame(height: 4)
-                        Text(direction.localName + (done && !current ? " ✓" : skipped && !current ? " –" : ""))
-                            .font(.vt(12, current || done ? .bold : .regular))
-                            .foregroundColor(current ? CallTones.textPrimary : done ? ScanTones.good : CallTones.textMuted)
-                            .lineLimit(1).minimumScaleFactor(0.8)
+    private var bottomControls: some View {
+        let recording = vm.recording
+        return VStack(spacing: 18) {
+            Text(recording ? tr("Keep going — walk slowly through every room. Tap stop when done.", "चलते रहें — हर कमरे में धीरे-धीरे घूमें। हो जाने पर रोकें दबाएँ।")
+                           : tr("Start at the main door and walk slowly through each room.", "मुख्य दरवाज़े से शुरू करें और हर कमरे में धीरे-धीरे घूमें।"))
+                .font(.vt(12.5, .regular)).foregroundColor(.white.opacity(0.85)).multilineTextAlignment(.center).lineSpacing(3)
+                .frame(maxWidth: 270)
+            HStack {
+                SquareButton(label: tr("Upload", "अपलोड"), enabled: !recording && !loadingUpload) { picking = true } content: {
+                    Image(systemName: "square.and.arrow.up").font(.system(size: 19)).foregroundColor(.white)
+                }
+                .accessibilityLabel(tr("Upload a video or photo", "वीडियो या फ़ोटो अपलोड करें"))
+                Spacer()
+                Button(action: toggleRecording) {
+                    ZStack {
+                        Circle().stroke(Color.white, lineWidth: 4).frame(width: 78, height: 78)
+                        RoundedRectangle(cornerRadius: recording ? 8 : 30).fill(Color(hex: 0xEF4444))
+                            .frame(width: recording ? 28 : 60, height: recording ? 28 : 60)
                     }
-                    .padding(.vertical, 4)
-                    .frame(maxWidth: .infinity)
+                    .animation(.easeInOut(duration: 0.2), value: recording)
                 }
                 .buttonStyle(.plain)
+                .disabled(loadingUpload || (hasCamera && !viewfinder.isReady))
+                .accessibilityLabel(recording ? tr("Stop and analyse", "रोकें और विश्लेषण करें") : tr("Record", "रिकॉर्ड करें"))
+                Spacer()
+                SquareButton(label: tr("Flip", "पलटें"), enabled: hasCamera && !recording) { viewfinder.flip() } content: {
+                    Image(systemName: "arrow.triangle.2.circlepath.camera").font(.system(size: 19)).foregroundColor(.white)
+                }
+                .accessibilityLabel(tr("Switch camera", "कैमरा बदलें"))
+            }
+            Text(recording ? tr("Tap to stop and analyse", "रोककर विश्लेषण के लिए टैप करें")
+                           : tr("Record a video or upload one · First 10 min free", "वीडियो रिकॉर्ड या अपलोड करें · पहले 10 मिनट मुफ़्त"))
+                .font(.vt(10.5, .regular)).foregroundColor(.white.opacity(0.55))
+        }
+        .padding(.horizontal, 24).padding(.bottom, 34)
+    }
+
+    /// Which way the camera faces now (the front camera looks the opposite way to the phone's back).
+    private func facingNow() -> PhotoFacing? {
+        guard let degrees = heading.degrees else { return nil }
+        return PhotoFacing(degrees: viewfinder.useFrontCamera ? (degrees + 180).truncatingRemainder(dividingBy: 360) : degrees, source: .compass)
+    }
+
+    private func askCamera() {
+        AVCaptureDevice.requestAccess(for: .video) { granted in
+            DispatchQueue.main.async {
+                hasCamera = granted
+                if !granted { toast = tr("Turn on camera access for Vastu Talks in Settings.", "सेटिंग्स में Vastu Talks के लिए कैमरा चालू करें।") }
             }
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 8)
+    }
+
+    private func toggleRecording() {
+        if vm.recording {
+            vm.stopRecording()
+        } else if !hasCamera {
+            askCamera()
+        } else if viewfinder.isReady {
+            recordStarted = Date()
+            lastFrameAt = -Double.infinity
+            vm.startRecording()
+        }
+    }
+
+    /// While recording: tick the timer, and take a frame from the preview every few
+    /// seconds (preferring moments the phone is held upright), with its direction.
+    private func tick() {
+        guard vm.recording else { return }
+        let elapsed = Date().timeIntervalSince(recordStarted)
+        vm.recordSeconds = Int(elapsed)
+        if Int(elapsed) >= maxRecordSeconds {
+            vm.stopRecording()
+            return
+        }
+        let every = frameEverySeconds * pow(2, Double(vm.thinnings))
+        let due = elapsed - lastFrameAt >= every
+        let upright = heading.degrees == nil || heading.isUpright
+        if due && (upright || elapsed - lastFrameAt >= every * 2), let shot = viewfinder.snapshot(maxSide: frameMaxSide) {
+            vm.addFrame(WallPhoto(image: shot, facing: facingNow()))
+            lastFrameAt = elapsed
+        }
     }
 }
 
-/// Big round readout of where the camera points: degrees and direction name.
-private struct CompassDial: View {
-    let heading: Double?
-
+/// White corner brackets framing the shot.
+private struct ScanCorners: View {
     var body: some View {
-        VStack(spacing: 2) {
-            Image(systemName: "safari").font(.system(size: 24)).foregroundColor(.white)
-            Text(heading.map { "\(Int($0.rounded()) % 360)°" } ?? "–").font(.system(size: 34, weight: .heavy)).foregroundColor(.white)
-            Text(heading.map { CompassDirection.of(degrees: $0).localName } ?? tr("No compass", "कम्पास नहीं"))
-                .font(.vt(15)).foregroundColor(.white)
+        GeometryReader { geo in
+            let w = geo.size.width, h = geo.size.height, len: CGFloat = 28
+            Path { p in
+                p.move(to: CGPoint(x: 0, y: len)); p.addLine(to: .zero); p.addLine(to: CGPoint(x: len, y: 0))
+                p.move(to: CGPoint(x: w - len, y: 0)); p.addLine(to: CGPoint(x: w, y: 0)); p.addLine(to: CGPoint(x: w, y: len))
+                p.move(to: CGPoint(x: w, y: h - len)); p.addLine(to: CGPoint(x: w, y: h)); p.addLine(to: CGPoint(x: w - len, y: h))
+                p.move(to: CGPoint(x: len, y: h)); p.addLine(to: CGPoint(x: 0, y: h)); p.addLine(to: CGPoint(x: 0, y: h - len))
+            }
+            .stroke(Color.white.opacity(0.9), style: StrokeStyle(lineWidth: 3, lineCap: .round, lineJoin: .round))
         }
-        .frame(width: 150, height: 150)
-        .background(Circle().fill(Color(hex: 0x12101C, alpha: 0.55)))
-        .overlay(Circle().stroke(Color.white.opacity(0.85), lineWidth: 2))
+        .allowsHitTesting(false)
+    }
+}
+
+/// Picks a video (frames pulled from it, directions unknown) or a photo
+/// (with its saved compass heading, if any) for the home scan. Gets nil if
+/// nothing was picked, an empty list if the file couldn't be read.
+private struct ScanUploadPicker: UIViewControllerRepresentable {
+    let onPicked: ([WallPhoto]?) -> Void
+    let onLoading: () -> Void
+
+    func makeUIViewController(context: Context) -> PHPickerViewController {
+        var config = PHPickerConfiguration()
+        config.filter = .any(of: [.videos, .images])
+        config.selectionLimit = 1
+        let picker = PHPickerViewController(configuration: config)
+        picker.delegate = context.coordinator
+        return picker
+    }
+
+    func updateUIViewController(_ uiViewController: PHPickerViewController, context: Context) {}
+
+    func makeCoordinator() -> Coordinator { Coordinator(onPicked: onPicked, onLoading: onLoading) }
+
+    final class Coordinator: NSObject, PHPickerViewControllerDelegate {
+        let onPicked: ([WallPhoto]?) -> Void
+        let onLoading: () -> Void
+        init(onPicked: @escaping ([WallPhoto]?) -> Void, onLoading: @escaping () -> Void) {
+            self.onPicked = onPicked
+            self.onLoading = onLoading
+        }
+
+        func picker(_ picker: PHPickerViewController, didFinishPicking results: [PHPickerResult]) {
+            guard let provider = results.first?.itemProvider else { return onPicked(nil) }
+            onLoading()
+            let done: ([WallPhoto]) -> Void = { frames in DispatchQueue.main.async { self.onPicked(frames) } }
+            if provider.hasItemConformingToTypeIdentifier(UTType.movie.identifier) {
+                provider.loadFileRepresentation(forTypeIdentifier: UTType.movie.identifier) { url, _ in
+                    // The file is only ours until this returns: copy it out first.
+                    guard let url = url else { return done([]) }
+                    let copy = FileManager.default.temporaryDirectory.appendingPathComponent("scan_\(UUID().uuidString).\(url.pathExtension)")
+                    guard (try? FileManager.default.copyItem(at: url, to: copy)) != nil else { return done([]) }
+                    let video = MediaLoader.video(copy, maxFrames: RoomScanViewModel.maxSent, frameMaxSide: frameMaxSide)
+                    try? FileManager.default.removeItem(at: copy)
+                    done(video?.frames.map { WallPhoto(image: $0, facing: nil) } ?? [])
+                }
+            } else {
+                provider.loadDataRepresentation(forTypeIdentifier: UTType.image.identifier) { data, _ in
+                    guard let photo = data.flatMap({ MediaLoader.photo(data: $0) }) else { return done([]) }
+                    done([WallPhoto(image: photo.image, facing: photo.exifHeading.map { PhotoFacing(degrees: $0, source: .photo) })])
+                }
+            }
+        }
     }
 }
 
@@ -431,31 +514,81 @@ private struct AnalyzingStage: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 8) {
-                ForEach(Array(vm.walls.enumerated()), id: \.offset) { _, wall in
-                    Image(uiImage: wall.image).resizable().scaledToFill()
-                        .frame(width: 64, height: 64).clipShape(RoundedRectangle(cornerRadius: 12))
-                }
-            }
             if vm.stage == .failed {
+                HStack(spacing: 8) {
+                    ForEach(Array(vm.walls.prefix(5).enumerated()), id: \.offset) { _, wall in
+                        Image(uiImage: wall.image).resizable().scaledToFill()
+                            .frame(width: 64, height: 64).clipShape(RoundedRectangle(cornerRadius: 12))
+                    }
+                }
                 Text(tr("Couldn't analyse the room right now.", "अभी कमरे का विश्लेषण नहीं हो पाया।"))
-                    .font(.vt(17)).foregroundColor(CallTones.textPrimary).multilineTextAlignment(.center).padding(.top, 24)
+                    .font(.vt(17, .bold)).foregroundColor(CallTones.textPrimary).multilineTextAlignment(.center).padding(.top, 24)
                 Text(tr("Check your internet connection and try again.", "इंटरनेट कनेक्शन देखें और फिर से कोशिश करें।"))
                     .font(.vt(14, .medium)).foregroundColor(CallTones.textMuted).multilineTextAlignment(.center).padding(.top, 6)
                 HStack(spacing: 12) {
-                    PillButton(label: tr("Back to photos", "फ़ोटो पर वापस"), outlined: true) { vm.backToCapture() }
+                    PillButton(label: tr("Record again", "फिर रिकॉर्ड करें"), outlined: true) { vm.backToCapture() }
                     PillButton(label: tr("Try again", "फिर कोशिश करें")) { vm.analyze() }
                 }
                 .padding(.top, 20)
             } else {
-                ProgressView().tint(.vastuPrimary).scaleEffect(1.4).padding(.top, 28)
-                Text(tr("\(AnanyaAgent.name) is reading your room…", "\(AnanyaAgent.name) आपके कमरे को देख रही हैं…"))
-                    .font(.vt(16, .semibold)).foregroundColor(CallTones.textPrimary).padding(.top, 16)
-                Text(tr("Finding each object, its direction, and what to fix", "हर चीज़, उसकी दिशा और क्या ठीक करना है — देखा जा रहा है"))
-                    .font(.vt(13, .medium)).foregroundColor(CallTones.textMuted).multilineTextAlignment(.center).padding(.top, 4)
+                AiOrb(size: 120, spinSeconds: 2.5, iconSize: 46).padding(.bottom, 28)
+                Text(tr("\(AnanyaAgent.name) is analysing your home", "\(AnanyaAgent.nameHi) आपके घर का विश्लेषण कर रही है"))
+                    .font(.vt(19, .bold)).foregroundColor(.white).multilineTextAlignment(.center).padding(.top, 24)
+                Text(tr("This takes a few seconds", "इसमें कुछ सेकंड लगते हैं"))
+                    .font(.vt(12, .regular)).foregroundColor(.white.opacity(0.65)).padding(.top, 6).padding(.bottom, 24)
+                AnalysisSteps()
             }
         }
-        .padding(24)
+        .padding(.horizontal, 32).padding(.vertical, 24)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(LinearGradient(colors: [Color(hex: 0x0F0B2E), Color(hex: 0x241A5C), Color(hex: 0x3B1D6E)],
+                                   startPoint: .topLeading, endPoint: .bottomTrailing).ignoresSafeArea())
+    }
+}
+
+/// The analysis steps, ticked off as time passes (the model doesn't report
+/// progress), with a bar that eases towards full but waits for the result.
+private struct AnalysisSteps: View {
+    @State private var started = Date()
+
+    var body: some View {
+        let steps = [
+            tr("Detecting rooms & layout", "कमरे और बनावट पहचाने जा रहे हैं"),
+            tr("Mapping directions", "दिशाएँ तय की जा रही हैं"),
+            tr("Checking the five elements", "पंच तत्व जाँचे जा रहे हैं"),
+            tr("Calculating your Vastu score", "आपका वास्तु स्कोर निकाला जा रहा है")
+        ]
+        TimelineView(.periodic(from: started, by: 0.5)) { context in
+            let elapsed = context.date.timeIntervalSince(started)
+            let done = min(Int(elapsed / 4), steps.count - 1)
+            let fraction = 1 - exp(-elapsed / 12)
+            VStack(alignment: .leading, spacing: 12) {
+                ForEach(Array(steps.enumerated()), id: \.offset) { i, label in
+                    let ticked = i < done
+                    HStack(spacing: 12) {
+                        ZStack {
+                            Circle().fill(ticked ? Color.vastuSun : .clear)
+                            Circle().stroke(ticked ? Color.vastuSun : Color.white.opacity(0.4), lineWidth: 1.5)
+                            if ticked { Image(systemName: "checkmark").font(.system(size: 11, weight: .bold)).foregroundColor(Color(hex: 0x14103A)) }
+                        }
+                        .frame(width: 22, height: 22)
+                        Text(label).font(.vt(13, .medium)).foregroundColor(.white)
+                    }
+                    .opacity(i <= done ? 1 : 0.4)
+                }
+                GeometryReader { geo in
+                    ZStack(alignment: .leading) {
+                        RoundedRectangle(cornerRadius: 3).fill(Color.white.opacity(0.12))
+                        RoundedRectangle(cornerRadius: 3)
+                            .fill(LinearGradient(colors: [.vastuLilac, .vastuSun], startPoint: .leading, endPoint: .trailing))
+                            .frame(width: geo.size.width * fraction)
+                    }
+                }
+                .frame(height: 6).padding(.top, 16)
+                Text(tr("\(Int(fraction * 100))% complete", "\(Int(fraction * 100))% पूरा"))
+                    .font(.vt(11, .regular)).foregroundColor(.white.opacity(0.6)).frame(maxWidth: .infinity)
+            }
+        }
     }
 }
 
@@ -483,7 +616,9 @@ private struct RoomResultView: View {
                             RoundIconButton(icon: "chevron.left", label: tr("Back", "वापस"), action: onBack)
                             VStack(alignment: .leading, spacing: 2) {
                                 Text("\(analysis.room) · \(tr("analysis", "विश्लेषण"))").font(.vt(18)).foregroundColor(CallTones.textPrimary)
-                                Text(tr("\(walls.count) walls · directions from the compass", "\(walls.count) दीवारें · कम्पास से मापी दिशा"))
+                                Text(walls.contains { $0.facing != nil }
+                                     ? tr("\(walls.count) frames from your video · directions from the compass", "वीडियो के \(walls.count) फ़्रेम · कम्पास से मापी दिशा")
+                                     : tr("\(walls.count) frames from your video", "वीडियो के \(walls.count) फ़्रेम"))
                                     .font(.vt(13, .medium)).foregroundColor(CallTones.textMuted)
                             }
                         }
@@ -494,7 +629,10 @@ private struct RoomResultView: View {
                             ScrollView(.horizontal, showsIndicators: false) {
                                 HStack(spacing: 8) {
                                     ForEach(Array(walls.enumerated()), id: \.offset) { i, wall in
-                                        ChoiceChip(label: wall.facing.direction.localName, chosen: i == shownPhoto) {
+                                        // Frames with findings catch the eye: a dot after the label.
+                                        let marked = analysis.findings.contains { $0.photo == i }
+                                        ChoiceChip(label: "\(i + 1)" + (wall.facing.map { " · " + $0.direction.short } ?? "") + (marked ? " •" : ""),
+                                                   chosen: i == shownPhoto) {
                                             shownPhoto = i
                                             selected = nil
                                         }
@@ -630,14 +768,16 @@ private struct MarkedPhoto: View {
                             .position(x: center.x / 100 * size.width, y: center.y / 100 * size.height)
                         }
                     }
-                    HStack(spacing: 6) {
-                        Image(systemName: "safari").font(.system(size: 13)).foregroundColor(.white)
-                        Text(tr("This wall: ", "यह दीवार: ") + "\(wall.facing.direction.localName) · \(Int(wall.facing.degrees.rounded()) % 360)°")
-                            .font(.vt(13)).foregroundColor(.white)
+                    if let facing = wall.facing {
+                        HStack(spacing: 6) {
+                            Image(systemName: "safari").font(.system(size: 13)).foregroundColor(.white)
+                            Text(tr("Camera facing: ", "कैमरे की दिशा: ") + "\(facing.direction.localName) · \(Int(facing.degrees.rounded()) % 360)°")
+                                .font(.vt(13)).foregroundColor(.white)
+                        }
+                        .padding(.horizontal, 12).padding(.vertical, 5)
+                        .background(RoundedRectangle(cornerRadius: 14).fill(ScanTones.scrim))
+                        .padding(12)
                     }
-                    .padding(.horizontal, 12).padding(.vertical, 5)
-                    .background(RoundedRectangle(cornerRadius: 14).fill(ScanTones.scrim))
-                    .padding(12)
                 }
             }
             .aspectRatio(ratio, contentMode: .fit)
@@ -954,17 +1094,25 @@ struct RoundIconButton: View {
     }
 }
 
+/// A frosted square button with a small label under it (Upload, Flip).
 private struct SquareButton<Content: View>: View {
+    let label: String
+    var enabled = true
     let action: () -> Void
     @ViewBuilder let content: () -> Content
 
     var body: some View {
         Button(action: action) {
-            RoundedRectangle(cornerRadius: 16).fill(CallTones.surface).frame(width: 52, height: 52)
-                .overlay(RoundedRectangle(cornerRadius: 16).stroke(ScanTones.track, lineWidth: 1))
-                .overlay(content())
+            VStack(spacing: 6) {
+                RoundedRectangle(cornerRadius: 14).fill(Color.white.opacity(0.14)).frame(width: 48, height: 48)
+                    .overlay(content())
+                Text(label).font(.vt(10.5, .medium)).foregroundColor(.white).lineLimit(1)
+            }
+            .frame(width: 64)
+            .opacity(enabled ? 1 : 0.4)
         }
         .buttonStyle(.plain)
+        .disabled(!enabled)
     }
 }
 

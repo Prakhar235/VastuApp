@@ -189,6 +189,12 @@ final class AgentCallViewModel: ObservableObject {
         timer = tick
     }
 
+    /// Out of free minutes and balance: she stops talking and the mic closes.
+    func cutOff() {
+        voice.stop()
+        isMuted = true
+    }
+
     /// Leaving the screen (End call, app closed) saves the last board and closes the transcript.
     func finish() {
         guard started, !finished else { return }
@@ -418,8 +424,8 @@ final class AgentCallViewModel: ObservableObject {
             await previous?.value
             guard let self = self, !self.finished else { return }
             await self.agent.attachRoomScan(walls: scan.walls, analysis: scan.analysis)
-            self.postMedia(first.image, caption: tr("I scanned my \(scan.analysis.room.lowercased()) (\(scan.walls.count) walls)",
-                                                    "मैंने अपना \(scan.analysis.room) स्कैन किया (\(scan.walls.count) दीवारें)"))
+            self.postMedia(first.image, caption: tr("I scanned my \(scan.analysis.room.lowercased()) with a video",
+                                                    "मैंने वीडियो से अपना \(scan.analysis.room) स्कैन किया"))
             let marked = scan.analysis.markedPhoto(walls: scan.walls, photo: scan.analysis.findings.first?.photo ?? 0)
             self.chatStore.saveReport(messageId: self.nextMessageId, walls: scan.walls, analysis: scan.analysis) // opens from the chat later
             self.addMessage(scan.analysis.asText(), sender: .agent, image: marked?.scaledDown(toMaxSide: 1024), hasReport: true)
@@ -482,8 +488,13 @@ struct AgentInCallView: View {
     let onEndCall: () -> Void
 
     @StateObject private var vm = AgentCallViewModel()
+    // Free minutes first, then the per-minute rate from the wallet (charged on the server).
+    @StateObject private var paid = PaidSession(kind: .agent, targetId: "anayra", label: "Call with \(AnanyaAgent.name)")
     @ObservedObject private var language = AgentLanguagePref.shared
     @Environment(\.scenePhase) private var scenePhase
+    @State private var disconnected = false
+    @State private var lowDismissed = false
+    @State private var addMoneyOpen = false
 
     var body: some View {
         ZStack {
@@ -552,12 +563,35 @@ struct AgentInCallView: View {
                              vm: scan)
                     .transition(.opacity)
             }
+
+            if paid.lowBalance && !lowDismissed && !disconnected {
+                VStack {
+                    LowBalanceBanner(text: tr("Your balance is running low. Add credits to continue this session.",
+                                              "आपका बैलेंस कम है। सत्र जारी रखने के लिए क्रेडिट जोड़ें।"),
+                                     onAddCredits: { addMoneyOpen = true }, onDismiss: { lowDismissed = true })
+                        .padding(.top, 56)
+                    Spacer()
+                }
+            }
+            if addMoneyOpen { AddMoneySheet(onDismiss: { addMoneyOpen = false; lowDismissed = true }) }
+            if disconnected {
+                SessionEndedDialog(call: false, durationSeconds: vm.elapsedSeconds, cost: paid.sessionCost, onBack: onEndCall)
+            }
         }
         .toast($vm.toast)
         .mediaPicker($vm.mediaSource, onPhoto: { vm.photoToReview = $0 }, onVideo: { vm.videoToReview = $0 }, onError: { vm.toast = $0 })
         .darkScreenStatusBar()
-        .onAppear { vm.start(withVideo: startWithVideo) }
-        .onDisappear { vm.finish() }
+        .onAppear {
+            vm.start(withVideo: startWithVideo)
+            paid.setActive(true)
+        }
+        .onDisappear {
+            paid.stop()
+            vm.finish()
+        }
+        .onChange(of: paid.outOfBalance) { out in
+            if out { vm.cutOff(); disconnected = true }
+        }
         .onChange(of: scenePhase) { vm.isAppActive = $0 == .active }
     }
 }

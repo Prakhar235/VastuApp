@@ -15,19 +15,21 @@ struct PostCard: View {
     var onOpen: (() -> Void)?
     var onAuthorTap: (() -> Void)?
     var onDelete: (() -> Void)?
-    var showComments = true
+    var showComments = false
+    var following = false
+    var onFollow: (() -> Void)?
 
     @State private var confirmDelete = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
+        VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 10) {
                 Button { onAuthorTap?() } label: {
                     HStack(spacing: 10) {
-                        ProfileAvatar(photo: post.authorPhoto, name: post.authorName, size: 38)
+                        ProfileAvatar(photo: post.authorPhoto, name: post.authorName, size: 34)
                         VStack(alignment: .leading, spacing: 1) {
-                            Text(post.authorName).font(.vt(14)).foregroundColor(.vastuCharcoal)
-                            Text("\(post.authorSpecialty) · \(timeAgo(post.createdAtMillis))").font(.vt(11, .regular)).foregroundColor(.textSecondary)
+                            Text(post.authorName).font(.vt(12.5, .semibold)).foregroundColor(.textPrimary).lineLimit(1)
+                            Text(timeAgo(post.createdAtMillis)).font(.vt(10.5, .regular)).foregroundColor(.textHint)
                         }
                         Spacer(minLength: 0)
                     }
@@ -37,39 +39,49 @@ struct PostCard: View {
                 .disabled(onAuthorTap == nil)
                 if onDelete != nil {
                     Button { confirmDelete = true } label: {
-                        Image(systemName: "trash").font(.system(size: 17)).foregroundColor(.textSecondary).frame(width: 36, height: 36)
+                        Image(systemName: "trash").font(.system(size: 15)).foregroundColor(.textSecondary).frame(width: 32, height: 32)
                     }
                     .accessibilityLabel("Delete post")
+                } else if let onFollow = onFollow {
+                    Button(action: onFollow) {
+                        Text(following ? "Following" : "Follow").font(.vt(11, .semibold))
+                            .foregroundColor(following ? .vastuPrimary : .white)
+                            .padding(.horizontal, 12).frame(height: 28)
+                            .background(Capsule().fill(following ? Color.white : .vastuPrimary))
+                            .overlay(Capsule().stroke(Color.vastuPrimary, lineWidth: 1))
+                    }
+                    .buttonStyle(.plain)
                 }
             }
-            .padding(.leading, 16).padding(.trailing, 8).padding(.top, 14).padding(.bottom, 10)
 
-            if !post.text.isEmpty {
-                Text(post.text).font(.vt(14, .regular)).foregroundColor(.vastuCharcoal).lineSpacing(4)
+            if !post.title.isEmpty {
+                Text(post.title).font(.vt(14, .bold)).foregroundColor(.textPrimary).lineSpacing(3)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 16).padding(.bottom, 12)
+                    .contentShape(Rectangle())
+                    .onTapGesture { onOpen?() }
+            }
+            if !post.text.isEmpty {
+                Text(post.text).font(.vt(12.5, .regular)).foregroundColor(Color(hex: 0x2D3748)).lineSpacing(5)
+                    .frame(maxWidth: .infinity, alignment: .leading)
                     .contentShape(Rectangle())
                     .onTapGesture { onOpen?() }
             }
 
             if let image = ProfilePhotos.decode(post.image) {
-                Image(uiImage: image).resizable().scaledToFill()
-                    .frame(maxWidth: .infinity, maxHeight: 320)
-                    .frame(height: min(320, UIScreen.main.bounds.width * image.size.height / max(image.size.width, 1)))
-                    .clipped()
+                Color.clear.frame(height: 150)
+                    .overlay(Image(uiImage: image).resizable().scaledToFill())
+                    .clipShape(RoundedRectangle(cornerRadius: 12))
                     .contentShape(Rectangle())
                     .onTapGesture { onOpen?() }
                     .accessibilityLabel("Picture in \(post.authorName)'s post")
             }
 
-            Rectangle().fill(Color.inputFill).frame(height: 1)
-            HStack(spacing: 0) {
-                action(liked ? "heart.fill" : "heart", post.likeCount > 0 ? "\(post.likeCount)" : "Like",
-                       tint: liked ? .danger : .textSecondary, action: onLike)
-                action("bubble.left", post.commentCount == 0 ? "Comment" : post.commentCount == 1 ? "1 comment" : "\(post.commentCount) comments",
-                       tint: .textSecondary) { onOpen?() }
+            HStack(spacing: 16) {
+                action(liked ? "heart.fill" : "heart", "\(post.likeCount)", tint: liked ? Color(hex: 0xE53E3E) : .textSecondary, action: onLike)
+                action("bubble.left", "\(post.commentCount)", tint: .textSecondary) { onOpen?() }
+                Spacer()
+                Image(systemName: "bookmark").font(.system(size: 13)).foregroundColor(.textSecondary).accessibilityLabel("Save")
             }
-            .padding(.horizontal, 8).padding(.vertical, 4)
 
             if showComments && !post.recentComments.isEmpty {
                 VStack(alignment: .leading, spacing: 6) {
@@ -82,14 +94,14 @@ struct PostCard: View {
                     Text("Add a comment…").font(.vt(13, .regular)).foregroundColor(.textSecondary).padding(.top, 2)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, 16).padding(.bottom, 14)
                 .contentShape(Rectangle())
                 .onTapGesture { onOpen?() }
             }
         }
+        .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color.white)
-        .clipShape(RoundedRectangle(cornerRadius: 16))
+        .background(RoundedRectangle(cornerRadius: 18).fill(Color.white))
+        .overlay(RoundedRectangle(cornerRadius: 18).stroke(Color.cardBorder, lineWidth: 1))
         .alert("Delete this post?", isPresented: $confirmDelete) {
             Button("Cancel", role: .cancel) {}
             Button("Delete", role: .destructive) { onDelete?() }
@@ -110,13 +122,11 @@ struct PostCard: View {
 
     private func action(_ icon: String, _ label: String, tint: Color, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            HStack(spacing: 5) {
-                Image(systemName: icon).font(.system(size: 17))
-                Text(label).font(.vt(13))
+            HStack(spacing: 4) {
+                Image(systemName: icon).font(.system(size: 14))
+                Text(label).font(.vt(11.5, .medium))
             }
             .foregroundColor(tint)
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 10)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -349,123 +359,218 @@ private struct CommentRow: View {
 
 // MARK: - New post
 
-/// Where a Vastu expert writes a post for every user's Posts tab: some
-/// text and, optionally, a picture from the camera or gallery.
+/// The design's article categories.
+let articleCategories = ["Home", "Office", "Kitchen", "Bedroom", "Remedies", "Plot & Land"]
+
+/// One unfinished article, kept on this device (the cover photo isn't kept).
+enum ArticleDraft {
+    private static let defaults = UserDefaults.standard
+    static func load() -> (title: String, body: String, category: String) {
+        (defaults.string(forKey: "article_draft.title") ?? "", defaults.string(forKey: "article_draft.body") ?? "",
+         defaults.string(forKey: "article_draft.cat") ?? articleCategories[0])
+    }
+    static func save(title: String, body: String, category: String) {
+        defaults.set(title, forKey: "article_draft.title")
+        defaults.set(body, forKey: "article_draft.body")
+        defaults.set(category, forKey: "article_draft.cat")
+    }
+    static func clear() {
+        ["title", "body", "cat"].forEach { defaults.removeObject(forKey: "article_draft.\($0)") }
+    }
+    static var exists: Bool { let d = load(); return !d.title.isEmpty || !d.body.isEmpty }
+}
+
+/// The design's "New article" screen, where a Vastu expert writes for the
+/// Explore feed: cover photo, title, category and text. Closing with
+/// anything written keeps it as a draft on this device.
 struct CreatePostView: View {
     let onDone: () -> Void
 
-    private static let maxLength = 1500
-    @State private var text = ""
-    @State private var image: UIImage?
+    private static let minTitle = 8
+    private static let minWords = 30
+    private static let maxBody = 4000
+    private static let slate = Color(hex: 0x64748B)
+    private static let ink = Color(hex: 0x1A1440)
+
+    private let editingDraft = ArticleDraft.exists
+    @State private var title = ArticleDraft.load().title
+    @State private var bodyText = ArticleDraft.load().body
+    @State private var category = articleCategories.contains(ArticleDraft.load().category) ? ArticleDraft.load().category : articleCategories[0]
+    @State private var cover: UIImage?
     @State private var posting = false
     @State private var error: String?
     @State private var source: MediaSource?
     @State private var toast: String?
 
+    private var words: Int { bodyText.split(whereSeparator: { $0.isWhitespace || $0.isNewline }).count }
+    private var titleOk: Bool { title.trimmingCharacters(in: .whitespaces).count >= Self.minTitle }
+    private var ready: Bool { titleOk && words >= Self.minWords }
+    private var hasText: Bool { !title.trimmingCharacters(in: .whitespaces).isEmpty || !bodyText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+
     var body: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 4) {
-                Button(action: onDone) {
-                    Image(systemName: "xmark").font(.system(size: 18, weight: .semibold)).foregroundColor(.vastuCharcoal).frame(width: 44, height: 44)
+            HStack {
+                Button(action: close) {
+                    Image(systemName: "xmark").font(.system(size: 14, weight: .semibold)).foregroundColor(Color(hex: 0x334155))
+                        .frame(width: 36, height: 36).background(Circle().fill(Color(hex: 0xF1F1F6)))
                 }
-                .disabled(posting)
-                .accessibilityLabel("Cancel")
-                Text("New post").font(.vt(18)).foregroundColor(.vastuCharcoal)
+                .accessibilityLabel("Close")
                 Spacer()
+                Text(editingDraft ? "Edit draft" : "New article").font(.vt(15, .bold)).foregroundColor(.textPrimary)
+                Spacer()
+                Color.clear.frame(width: 36, height: 36)
             }
-            .padding(.horizontal, 8).padding(.vertical, 8)
+            .padding(.horizontal, 16).padding(.top, 8).padding(.bottom, 12)
+            Rectangle().fill(Color(hex: 0xF1F0F6)).frame(height: 1)
 
             ScrollView {
-                VStack(alignment: .leading, spacing: 0) {
-                    HStack(spacing: 10) {
-                        ProfileAvatar(photo: "", name: Auth.auth().currentUser?.displayName ?? "", size: 36)
-                        Text("Share a Vastu tip or update with everyone").font(.vt(13, .medium)).foregroundColor(.textSecondary)
-                    }
-                    .padding(.bottom, 12)
-
-                    ZStack(alignment: .topLeading) {
-                        if text.isEmpty {
-                            Text("e.g. Keep the North-East corner of your home light and clutter-free…")
-                                .font(.vt(15, .regular)).foregroundColor(.textHint).padding(.horizontal, 16).padding(.vertical, 14)
+                VStack(alignment: .leading, spacing: 16) {
+                    coverPicker
+                    VStack(spacing: 0) {
+                        ZStack(alignment: .topLeading) {
+                            if title.isEmpty { Text("Article title").font(.vt(19, .bold)).foregroundColor(Color(hex: 0xA0AEC0)) }
+                            TextField("", text: Binding(get: { title }, set: { title = String($0.replacingOccurrences(of: "\n", with: "").prefix(90)) }))
+                                .font(.vt(19, .bold)).foregroundColor(.textPrimary).tint(.vastuPrimary)
                         }
-                        TextField("", text: $text, axis: .vertical)
-                            .lineLimit(6...)
-                            .font(.vt(15, .regular)).foregroundColor(.vastuCharcoal)
-                            .padding(.horizontal, 16).padding(.vertical, 14)
-                            .onChange(of: text) { if $0.count > Self.maxLength { text = String($0.prefix(Self.maxLength)) } }
+                        .padding(.top, 4).padding(.bottom, 10)
+                        Rectangle().fill(Color(hex: 0xECEBF3)).frame(height: 1)
                     }
-                    .background(RoundedRectangle(cornerRadius: 16).fill(Color.white))
-                    .overlay(RoundedRectangle(cornerRadius: 16).stroke(Color.inputFill, lineWidth: 1))
-
-                    Text("\(text.count)/\(Self.maxLength)").font(.vt(11, .regular)).foregroundColor(.textSecondary)
-                        .frame(maxWidth: .infinity, alignment: .trailing).padding(.top, 4)
-
-                    if let picked = image {
-                        Image(uiImage: picked).resizable().scaledToFill()
-                            .frame(maxWidth: .infinity).frame(height: 240).clipShape(RoundedRectangle(cornerRadius: 16))
-                            .overlay(alignment: .topTrailing) {
-                                Button { image = nil } label: {
-                                    Circle().fill(Color.black.opacity(0.55)).frame(width: 32, height: 32)
-                                        .overlay(Image(systemName: "xmark").font(.system(size: 13, weight: .bold)).foregroundColor(.white))
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("Category").font(.vt(12, .semibold)).foregroundColor(Color(hex: 0x334155))
+                        FlowLayout(spacing: 6) {
+                            ForEach(articleCategories, id: \.self) { c in
+                                let on = c == category
+                                Button { category = c } label: {
+                                    Text(c).font(.vt(11.5, .semibold)).foregroundColor(on ? .white : Color(hex: 0x334155))
+                                        .padding(.horizontal, 12).padding(.vertical, 7)
+                                        .background(Capsule().fill(on ? Self.ink : .white))
+                                        .overlay(Capsule().stroke(on ? Self.ink : Color(hex: 0xE4E2EE), lineWidth: 1))
                                 }
-                                .padding(8)
-                                .accessibilityLabel("Remove picture")
+                                .buttonStyle(.plain)
                             }
-                            .padding(.top, 12)
-                    }
-
-                    HStack(spacing: 10) {
-                        attachButton("camera", "Take photo") {
-                            MediaPermissions.openCamera(.camera, open: { source = $0 }, onError: { toast = $0 })
                         }
-                        attachButton("photo.on.rectangle", "Gallery") { source = .gallery }
                     }
-                    .padding(.top, 12)
-
-                    if let error = error {
-                        Text(error).font(.vt(13, .medium)).foregroundColor(.danger).padding(.top, 12)
+                    VStack(spacing: 8) {
+                        ZStack(alignment: .topLeading) {
+                            if bodyText.isEmpty {
+                                Text("Share your Vastu insight… Start with the problem, then give 2–3 simple remedies readers can try at home.")
+                                    .font(.vt(13.5, .regular)).foregroundColor(Color(hex: 0xA0AEC0)).lineSpacing(5)
+                            }
+                            TextField("", text: Binding(get: { bodyText }, set: { bodyText = String($0.prefix(Self.maxBody)) }), axis: .vertical)
+                                .lineLimit(8...)
+                                .font(.vt(13.5, .regular)).foregroundColor(.textPrimary).tint(.vastuPrimary).lineSpacing(5)
+                        }
+                        .frame(maxWidth: .infinity, minHeight: 162, alignment: .topLeading)
+                        .padding(14)
+                        .background(RoundedRectangle(cornerRadius: 16).fill(Color(hex: 0xF6F6F9)))
+                        HStack {
+                            Text("\(words) words · \(max(1, Int((Double(words) / 200).rounded()))) min read")
+                            Spacer()
+                            Text(ready ? "Ready to publish" : !titleOk ? "Add a title" : "Write at least \(Self.minWords) words")
+                        }
+                        .font(.vt(11, .regular)).foregroundColor(Self.slate)
                     }
+                    HStack(alignment: .top, spacing: 10) {
+                        Image(systemName: "checkmark.shield").font(.system(size: 14)).foregroundColor(Color(hex: 0x16A34A))
+                        Text("Your article goes live in the Explore feed as soon as you publish. Please avoid phone numbers and promotional links.")
+                            .font(.vt(11.5, .regular)).foregroundColor(Color(hex: 0x14532D)).lineSpacing(3)
+                    }
+                    .padding(12)
+                    .background(RoundedRectangle(cornerRadius: 14).fill(Color(hex: 0xF0FDF4)))
+                    .overlay(RoundedRectangle(cornerRadius: 14).stroke(Color(hex: 0xDCFCE7), lineWidth: 1))
+                    if let error = error { Text(error).font(.vt(12.5, .regular)).foregroundColor(.danger) }
                 }
-                .padding(.horizontal, 20)
+                .padding(16)
             }
             .scrollDismissesKeyboard(.interactively)
 
-            GradientButton(text: "Post", enabled: !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !posting,
-                           isLoading: posting, action: publish)
-                .padding(.horizontal, 20).padding(.vertical, 12)
+            Rectangle().fill(Color(hex: 0xF1F0F6)).frame(height: 1)
+            HStack(spacing: 10) {
+                Button {
+                    if !hasText { toast = "Nothing to save yet" } else {
+                        ArticleDraft.save(title: title, body: bodyText, category: category)
+                        onDone()
+                    }
+                } label: {
+                    Text("Save draft").font(.vt(13.5, .semibold)).foregroundColor(.textPrimary)
+                        .frame(maxWidth: .infinity).frame(height: 48)
+                        .overlay(RoundedRectangle(cornerRadius: 14).stroke(Color(hex: 0xE4E2EE), lineWidth: 1))
+                }
+                .buttonStyle(.plain)
+                .disabled(posting)
+                Button(action: publish) {
+                    ZStack {
+                        if posting { ProgressView().tint(.white) } else {
+                            Text("Publish article").font(.vt(13.5, .semibold)).foregroundColor(.white)
+                        }
+                    }
+                    .frame(maxWidth: .infinity).frame(height: 48)
+                    .background(RoundedRectangle(cornerRadius: 14).fill(Color.vastuPrimary))
+                    .opacity(ready ? 1 : 0.45)
+                }
+                .buttonStyle(.plain)
+                .disabled(posting)
+                .layoutPriority(1.5)
+            }
+            .padding(.horizontal, 16).padding(.vertical, 12)
         }
-        .background(Color.surfaceLight.ignoresSafeArea())
+        .background(Color.white.ignoresSafeArea())
         .toast($toast)
-        .mediaPicker($source, onPhoto: { image = $0.image }, onError: { toast = $0 })
+        .mediaPicker($source, onPhoto: { cover = $0.image }, onError: { toast = $0 })
     }
 
-    private func attachButton(_ icon: String, _ label: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            HStack(spacing: 6) {
-                Image(systemName: icon).font(.system(size: 16))
-                Text(label).font(.vt(13))
+    /// The dashed "Add cover photo" box, or the picked photo with "Change cover".
+    private var coverPicker: some View {
+        Button { source = .gallery } label: {
+            ZStack {
+                RoundedRectangle(cornerRadius: 18).fill(Color(hex: 0xFAF9FE))
+                if let cover = cover {
+                    Color.clear.overlay(Image(uiImage: cover).resizable().scaledToFill()).clipShape(RoundedRectangle(cornerRadius: 18))
+                    Text("Change cover").font(.vt(11, .semibold)).foregroundColor(.white)
+                        .padding(.horizontal, 10).padding(.vertical, 6)
+                        .background(Capsule().fill(Color(hex: 0x0F0B2E).opacity(0.75)))
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing).padding(10)
+                } else {
+                    RoundedRectangle(cornerRadius: 18).strokeBorder(Color(hex: 0xC9C1F2), style: StrokeStyle(lineWidth: 1.5, dash: [6, 4]))
+                    VStack(spacing: 6) {
+                        Image(systemName: "photo.badge.plus").font(.system(size: 22)).foregroundColor(Color(hex: 0x5B4BD6))
+                        Text("Add cover photo").font(.vt(13, .semibold)).foregroundColor(Color(hex: 0x5B4BD6))
+                        Text("Optional · a wide photo works best").font(.vt(11, .regular)).foregroundColor(Self.slate)
+                    }
+                }
             }
-            .foregroundColor(.vastuPrimary)
-            .padding(.horizontal, 14).padding(.vertical, 10)
-            .background(RoundedRectangle(cornerRadius: 12).fill(Color.white))
+            .frame(height: 150)
         }
         .buttonStyle(.plain)
+        .accessibilityLabel(cover == nil ? "Add cover photo" : "Change cover")
+    }
+
+    private func close() {
+        guard !posting else { return }
+        if hasText { ArticleDraft.save(title: title, body: bodyText, category: category) } else { ArticleDraft.clear() }
+        onDone()
     }
 
     private func publish() {
+        guard ready else {
+            toast = !titleOk ? "Add a title (\(Self.minTitle)+ characters)" : "Write at least \(Self.minWords) words"
+            return
+        }
         guard let uid = Auth.auth().currentUser?.uid else { return }
         hideKeyboard()
         posting = true
         error = nil
         Task {
             do {
-                guard let author = try await UserRepository().getExpert(uid) else { throw AppError("Only Vastu experts can post.") }
-                try await PostRepository().create(author: author, text: text, image: image)
+                guard let author = try await UserRepository().getExpert(uid) else { throw AppError("Only Vastu experts can publish articles.") }
+                try await PostRepository().create(author: author, text: bodyText, image: cover,
+                                                  title: title.trimmingCharacters(in: .whitespaces), category: category)
+                ArticleDraft.clear()
                 posting = false
                 onDone()
             } catch {
                 posting = false
-                self.error = "Couldn't post: \(error.localizedDescription)"
+                self.error = "Couldn't publish: \(error.localizedDescription)"
             }
         }
     }
@@ -479,6 +584,7 @@ struct CreatePostView: View {
 struct NotificationsView: View {
     let onBack: () -> Void
     let onOpenPost: (String) -> Void
+    var onOpenExpert: (String, String) -> Void = { _, _ in }
 
     @State private var notifications: [AppNotification]?
     /// What was new when the list opened stays highlighted for this visit.
@@ -492,14 +598,17 @@ struct NotificationsView: View {
             if let list = notifications {
                 if list.isEmpty {
                     Spacer()
-                    Text("Nothing yet. Likes and comments on your posts, and replies to your comments, show up here.")
+                    Text("Nothing yet. Replies, likes, comments and experts you asked to hear about show up here.")
                         .font(.vt(14, .medium)).foregroundColor(.textSecondary).multilineTextAlignment(.center).padding(32)
                     Spacer()
                 } else {
                     ScrollView {
                         LazyVStack(spacing: 8) {
                             ForEach(list) { item in
-                                Button { onOpenPost(item.postId) } label: { row(item, isNew: newThisVisit.contains(item.id)) }
+                                Button {
+                                    if !item.postId.isEmpty { onOpenPost(item.postId) }
+                                    else if !item.expertUid.isEmpty { onOpenExpert(item.expertUid, item.actorName) }
+                                } label: { row(item, isNew: newThisVisit.contains(item.id)) }
                                     .buttonStyle(.plain)
                             }
                         }
@@ -529,6 +638,7 @@ struct NotificationsView: View {
 
     private func row(_ item: AppNotification, isNew: Bool) -> some View {
         let (icon, tint): (String, Color) = item.type == "like" ? ("heart.fill", .danger)
+            : item.type == "expert_online" ? ("video.fill", .onlineGreen)
             : item.type == "reply" ? ("arrowshape.turn.up.left.fill", .vastuPrimary) : ("bubble.left.fill", .vastuPrimary)
         return HStack(spacing: 14) {
             ProfileAvatar(photo: item.actorPhoto, name: item.actorName, size: 44)

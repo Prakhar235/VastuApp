@@ -5,11 +5,17 @@ import UserNotifications
 
 enum RootScreen {
     case splash, onboarding, signIn, home
+    /// New accounts confirm their email here before Home.
+    case verifyEmail
 }
 
 /// Screens pushed on top of the root, mirroring the Android nav graph's routes.
 enum Route: Hashable {
-    case createAccount
+    /// `expert`: opened from the Partner app's "Apply", starting on the Vastu Expert role.
+    case createAccount(expert: Bool)
+    /// The Partner app's sign-in for Vastu experts.
+    case expertSignIn
+    case forgotPassword
     case profile
     case expertProfile(uid: String, name: String)
     case liveCalling(calleeUid: String, calleeName: String, callType: CallType)
@@ -81,14 +87,25 @@ final class AppRouter: ObservableObject {
     /// Where Splash goes: a signed-in user lands on Home, a signed-out
     /// user who hasn't seen onboarding sees it once first.
     func finishSplash() {
-        if Auth.auth().currentUser != nil {
-            setRoot(.home, path: pendingRoute.map { [$0] } ?? [])
+        // A phone-only session is a sign-up that was never finished.
+        if let user = Auth.auth().currentUser, (user.email ?? "").isEmpty { try? Auth.auth().signOut() }
+        if let user = Auth.auth().currentUser {
+            if user.needsEmailVerification {
+                setRoot(.verifyEmail)
+            } else {
+                setRoot(.home, path: pendingRoute.map { [$0] } ?? [])
+            }
             pendingRoute = nil
         } else if !UserDefaults.standard.bool(forKey: "has_seen_onboarding") {
             setRoot(.onboarding)
         } else {
             setRoot(.signIn)
         }
+    }
+
+    /// Signed in: Home, or Verify Email for new accounts that haven't opened the link yet.
+    func goHomeOrVerify() {
+        setRoot(Auth.auth().currentUser?.needsEmailVerification == true ? .verifyEmail : .home)
     }
 
     func finishOnboarding() {

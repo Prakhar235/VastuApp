@@ -1,5 +1,6 @@
 import SwiftUI
 
+/// The violet form button (Android's GradientButton): pale violet while disabled.
 struct GradientButton: View {
     let text: String
     var enabled: Bool = true
@@ -9,72 +10,80 @@ struct GradientButton: View {
     var body: some View {
         Button(action: action) {
             ZStack {
-                RoundedRectangle(cornerRadius: 16).fill(Gradients.primaryButton)
+                RoundedRectangle(cornerRadius: 14).fill(Color.vastuPrimary.opacity(enabled ? 1 : 0.35))
                 if isLoading {
                     ProgressView().tint(.white)
                 } else {
-                    Text(text).font(.vt(16)).foregroundColor(.white)
+                    Text(text).font(.vt(14, .semibold)).foregroundColor(.white)
                 }
             }
-            .frame(height: 54)
-            .opacity(enabled ? 1 : 0.5)
+            .frame(height: 50)
         }
         .buttonStyle(.plain)
         .disabled(!enabled || isLoading)
     }
 }
 
+/// The design's filled text field (Android's VastuTextField): 52pt, light
+/// grey fill, violet outline while focused.
 struct VastuTextField: View {
     @Binding var text: String
     let placeholder: String
-    let icon: String
+    var icon: String? = nil
     var isPassword = false
     var keyboard: UIKeyboardType = .default
     var contentType: UITextContentType?
+    /// Above 1, the field grows to fit (for longer text like a bio).
+    var minLines = 1
+    var trailingPadding: CGFloat = 0
 
     @State private var isRevealed = false
     @FocusState private var isFocused: Bool
 
     var body: some View {
-        HStack(spacing: 12) {
-            Image(systemName: icon)
-                .font(.system(size: 18))
-                .foregroundColor(.vastuPrimary)
-                .frame(width: 24)
-            ZStack(alignment: .leading) {
+        HStack(alignment: minLines > 1 ? .top : .center, spacing: 10) {
+            if let icon = icon {
+                Image(systemName: icon)
+                    .font(.system(size: 15))
+                    .foregroundColor(.textHint)
+                    .frame(width: 20)
+                    .padding(.top, minLines > 1 ? 2 : 0)
+            }
+            ZStack(alignment: .topLeading) {
                 if text.isEmpty {
-                    Text(placeholder).font(.vt(16)).foregroundColor(.textHint)
+                    Text(placeholder).font(.vt(14, .regular)).foregroundColor(.textHint)
                 }
                 Group {
-                    if isPassword && !isRevealed {
+                    if minLines > 1 {
+                        TextField("", text: $text, axis: .vertical).lineLimit(minLines...8)
+                    } else if isPassword && !isRevealed {
                         SecureField("", text: $text)
                     } else {
                         TextField("", text: $text)
                     }
                 }
-                .font(.vt(16))
-                .foregroundColor(.vastuCharcoal)
+                .font(.vt(14, .regular))
+                .foregroundColor(.textPrimary)
+                .tint(.vastuPrimary)
                 .keyboardType(keyboard)
                 .textContentType(contentType)
-                .textInputAutocapitalization(keyboard == .emailAddress || isPassword ? .never : .words)
+                .textInputAutocapitalization(keyboard == .emailAddress || isPassword ? .never : (minLines > 1 ? .sentences : .words))
                 .autocorrectionDisabled(keyboard == .emailAddress || isPassword)
                 .focused($isFocused)
             }
             if isPassword {
                 Button { isRevealed.toggle() } label: {
-                    Image(systemName: isRevealed ? "eye.slash.fill" : "eye.fill")
-                        .foregroundColor(.textHint)
+                    Image(systemName: isRevealed ? "eye.slash" : "eye").foregroundColor(.textHint)
                 }
                 .accessibilityLabel(isRevealed ? "Hide password" : "Show password")
             }
         }
-        .padding(.horizontal, 16)
-        .frame(height: 56)
-        .background(RoundedRectangle(cornerRadius: 16).fill(Color.inputFill))
-        .overlay(
-            RoundedRectangle(cornerRadius: 16)
-                .stroke(isFocused ? Color.vastuPrimary : Color.inputFill, lineWidth: isFocused ? 2 : 1)
-        )
+        .padding(.leading, 16)
+        .padding(.trailing, 16 + trailingPadding)
+        .padding(.vertical, minLines > 1 ? 14 : 0)
+        .frame(height: minLines > 1 ? nil : 52)
+        .background(RoundedRectangle(cornerRadius: 14).fill(Color.inputFill))
+        .overlay(RoundedRectangle(cornerRadius: 14).stroke(isFocused ? Color.vastuPrimary.opacity(0.4) : Color.inputFill, lineWidth: 1))
         .contentShape(Rectangle())
         .onTapGesture { isFocused = true }
     }

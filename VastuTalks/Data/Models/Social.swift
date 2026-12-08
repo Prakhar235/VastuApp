@@ -74,6 +74,10 @@ struct Post: Identifiable, Equatable {
     /// Base64 JPEG, as on the expert's profile (see ProfilePhotos); blank if none.
     var authorPhoto = ""
     var authorSpecialty = ""
+    /// Article headline (blank on older posts, which are just text).
+    var title = ""
+    /// One of the article categories (Home, Office, Kitchen…); blank on older posts.
+    var category = ""
     var text = ""
     /// Optional picture, base64 JPEG (see ProfilePhotos.encodePostImage); blank if none.
     var image = ""
@@ -91,6 +95,8 @@ struct Post: Identifiable, Equatable {
         authorName = data["authorName"] as? String ?? ""
         authorPhoto = data["authorPhoto"] as? String ?? ""
         authorSpecialty = data["authorSpecialty"] as? String ?? ""
+        title = data["title"] as? String ?? ""
+        category = data["category"] as? String ?? ""
         text = data["text"] as? String ?? ""
         image = data["image"] as? String ?? ""
         createdAtMillis = int64(data["createdAtMillis"])
@@ -158,6 +164,8 @@ struct AppNotification: Identifiable, Equatable {
     var id = ""
     var type = ""
     var postId = ""
+    /// For "expert_online" (an expert the user asked to hear about came online).
+    var expertUid = ""
     var actorName = ""
     var actorPhoto = ""
     var title = ""
@@ -169,6 +177,7 @@ struct AppNotification: Identifiable, Equatable {
         self.id = id
         type = data["type"] as? String ?? ""
         postId = data["postId"] as? String ?? ""
+        expertUid = data["expertUid"] as? String ?? ""
         actorName = data["actorName"] as? String ?? ""
         actorPhoto = data["actorPhoto"] as? String ?? ""
         title = data["title"] as? String ?? ""

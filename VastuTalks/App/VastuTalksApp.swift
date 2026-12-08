@@ -12,6 +12,8 @@ struct VastuTalksApp: App {
         WindowGroup {
             RootView()
                 .preferredColorScheme(.light)
+                // The reCAPTCHA check for phone verification returns here (Firebase phone auth URL scheme).
+                .onOpenURL { url in _ = Auth.auth().canHandle(url) }
         }
     }
 }
@@ -80,6 +82,10 @@ final class AppDelegate: NSObject, UIApplicationDelegate, MessagingDelegate, UNU
         UNUserNotificationCenter.current().delegate = self
         application.registerForRemoteNotifications()
         PushTokens.start()
+        Wallet.shared.start()
+        ExpertStats.shared.start()
+        NotifyWhenOnline.shared.start()
+        Task { @MainActor in AppStoreBilling.shared.start() }
         return true
     }
 
@@ -149,6 +155,10 @@ final class AppDelegate: NSObject, UIApplicationDelegate, MessagingDelegate, UNU
             case "post_activity":
                 if let postId = userInfo["postId"] as? String {
                     router.open(fromNotification: .postDetail(postId: postId))
+                }
+            case "expert_online":
+                if let uid = userInfo["expertUid"] as? String {
+                    router.open(fromNotification: .expertProfile(uid: uid, name: ""))
                 }
             default:
                 break

@@ -25,7 +25,16 @@ struct AppError: LocalizedError {
 
 // MARK: - Auth
 
-/// Thin wrapper around FirebaseAuth's email/password APIs.
+extension FirebaseAuth.User {
+    /// Accounts made since phone + email verification was added sign up through
+    /// a verified number, so they carry the "phone" provider. Those must also
+    /// confirm their email before using the app; older accounts are left as they are.
+    var needsEmailVerification: Bool {
+        !isEmailVerified && providerData.contains { $0.providerID == "phone" }
+    }
+}
+
+/// Thin wrapper around FirebaseAuth's email/password and phone APIs.
 final class AuthRepository {
     var currentUser: FirebaseAuth.User? { Auth.auth().currentUser }
 
@@ -49,6 +58,81 @@ final class AuthRepository {
         change.displayName = displayName.trimmingCharacters(in: .whitespaces)
         try? await change.commitChanges()
         return user
+    }
+
+    /// Texts a 6-digit code to `phoneE164` ("+91…"); returns the verification id.
+    func sendPhoneCode(_ phoneE164: String) async throws -> String {
+        do {
+            return try await PhoneAuthProvider.provider().verifyPhoneNumber(phoneE164, uiDelegate: nil)
+        } catch {
+            throw Self.friendlyPhone(error)
+        }
+    }
+
+    /// Signs in with a verified phone code. Sign-up starts here: the number is
+    /// checked first, then linkEmail adds the email and password to the same
+    /// account. With `requireNew`, a number that already belongs to a full
+    /// account (one with an email) is turned away instead of signing into it.
+    func signInWithPhone(verificationId: String, code: String, requireNew: Bool) async throws -> FirebaseAuth.User {
+        let credential = PhoneAuthProvider.provider().credential(withVerificationID: verificationId, verificationCode: code)
+        let user: FirebaseAuth.User
+        do {
+            user = try await Auth.auth().signIn(with: credential).user
+        } catch {
+            throw Self.friendlyPhone(error)
+        }
+        if requireNew, !(user.email ?? "").isEmpty {
+            try? Auth.auth().signOut()
+            throw AppError("This mobile number is already registered. Sign in instead.")
+        }
+        return user
+    }
+
+    /// Adds email + password to the phone-verified account that's signed in, then emails a verification link.
+    func linkEmail(email: String, password: String, displayName: String) async throws -> FirebaseAuth.User {
+        guard let user = Auth.auth().currentUser else { throw AppError("Verify your mobile number first.") }
+        let linked: FirebaseAuth.User
+        do {
+            let credential = EmailAuthProvider.credential(withEmail: email.trimmingCharacters(in: .whitespaces), password: password)
+            linked = try await user.link(with: credential).user
+        } catch {
+            throw Self.friendly(error)
+        }
+        let change = linked.createProfileChangeRequest()
+        change.displayName = displayName.trimmingCharacters(in: .whitespaces)
+        try? await change.commitChanges()
+        try? await linked.sendEmailVerification()
+        return linked
+    }
+
+    func resendEmailVerification() async throws {
+        guard let user = Auth.auth().currentUser else { throw AppError("Not signed in") }
+        do {
+            try await user.sendEmailVerification()
+        } catch {
+            if (error as NSError).code == AuthErrorCode.tooManyRequests.rawValue {
+                throw AppError("Too many emails sent. Wait a few minutes and try again.")
+            }
+            throw Self.friendly(error)
+        }
+    }
+
+    /// Re-fetches the account from Firebase; true once the email link has been opened.
+    func refreshEmailVerified() async -> Bool {
+        guard let user = Auth.auth().currentUser else { return false }
+        try? await user.reload()
+        return Auth.auth().currentUser?.isEmailVerified == true
+    }
+
+    private static func friendlyPhone(_ error: Error) -> Error {
+        let nsError = error as NSError
+        guard nsError.domain == AuthErrorDomain, let code = AuthErrorCode.Code(rawValue: nsError.code) else { return error }
+        switch code {
+        case .invalidVerificationCode, .sessionExpired, .invalidVerificationID: return AppError("That code is incorrect or has expired.")
+        case .tooManyRequests, .quotaExceeded: return AppError("Too many attempts. Please try again later.")
+        case .invalidPhoneNumber, .missingPhoneNumber: return AppError("Enter a valid 10-digit mobile number.")
+        default: return AppError(nsError.localizedDescription)
+        }
     }
 
     /// Emails a password-reset link to `email`.
@@ -159,6 +243,11 @@ final class UserRepository {
 
     /// Expert's online/offline switch. The field is "online", which is how
     /// the Android app's Firestore mapper stores ExpertProfile.isOnline.
+    /// Expert's usual working hours ("HH:mm", India time), shown to clients as "back 10 AM" while offline.
+    func updateAvailability(from: String, to: String) async throws {
+        try await db.collection("experts").document(try myUid()).updateData(["availableFrom": from, "availableTo": to])
+    }
+
     func setOnline(_ online: Bool) async throws {
         try await db.collection("experts").document(try myUid()).updateData(["online": online])
     }
@@ -221,7 +310,7 @@ final class CallSignalingRepository {
     /// call) so one Agora token can be cached and reused for a day of
     /// calls — see TokenRepository.fetchOrCreateExpertToken.
     func createCallRequest(callerUid: String, callerName: String, calleeUid: String,
-                           calleeName: String, callType: CallType) async throws -> CallRequest {
+                           calleeName: String, callType: CallType, sharedReport: String = "") async throws -> CallRequest {
         let request = CallRequest(
             callId: UUID().uuidString.lowercased(),
             channelName: "expert-\(calleeUid)",
@@ -229,7 +318,8 @@ final class CallSignalingRepository {
             calleeUid: calleeUid, calleeName: calleeName,
             callType: callType.rawValue,
             status: CallRequestStatus.ringing.rawValue,
-            createdAtMillis: millisNow()
+            createdAtMillis: millisNow(),
+            sharedReport: String(sharedReport.prefix(4000))
         )
         try await collection.document(request.callId).setData(request.dictionary)
         return request
@@ -248,6 +338,15 @@ final class CallSignalingRepository {
         return snapshot?.documents.map { CallRequest(data: $0.data()) }
             .max { $0.createdAtMillis < $1.createdAtMillis }?
             .callerUid
+    }
+
+    /// Expert side: the call they most recently accepted, for the caller's shared report.
+    func latestAcceptedCall(expertUid: String) async -> CallRequest? {
+        let snapshot = try? await collection
+            .whereField("calleeUid", isEqualTo: expertUid)
+            .whereField("status", isEqualTo: CallRequestStatus.accepted.rawValue)
+            .getDocuments()
+        return snapshot?.documents.map { CallRequest(data: $0.data()) }.max { $0.createdAtMillis < $1.createdAtMillis }
     }
 
     /// Expert side: live stream of calls ringing for this uid.

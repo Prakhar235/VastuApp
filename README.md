@@ -7,20 +7,27 @@ users can call each other. This folder is separate from the Android project.
 - SwiftUI, iOS 16+, iPhone (portrait)
 - Firebase (Auth, Firestore, Functions, Messaging) — Swift Package Manager, pinned to 10.29.0
 - Agora RTC 4.5.1 for real video/audio calls — same engine version as Android
-- Expert profiles (photo, specialty, experience, city, About), live online/busy status,
-  posts with likes, comments and replies, notifications, and one-to-one chat
-- Calls with experts start as audio; either side can turn the camera on, chat over the
-  call, and the call ends for both when one hangs up
-- The AI agent (shown as "Vastu Expert"; "Ask Vastu Expert" on Home), in English or
-  Hindi: a text chat and an audio/video call that share one header (room scan and
-  language switch) and one saved conversation, kept per account on the phone. She
-  marks her Vastu suggestions right on shared photos and videos, and a guided room
-  scan (from her chat or during a call) photographs each wall with the compass and
-  gives a score, numbered findings, fixes and a zone map. The shared whiteboard is
-  hidden for now (`VastuAgent.boardEnabled`), as on Android
-- Search on Home (experts by name, specialty or city; posts by text or author),
-  forgot-password email, and Profile's Edit Profile, Notifications, Settings and
-  Call History
+- Design pass to match "Vastu Talks (Make)": Poppins, onboarding, Home (Anayra card,
+  Experts / Posts / Vastu Store), Profile with wallet and history, article writer
+- Sign-in by email with verification, forgot password, and a separate expert sign-in;
+  experts get the **Partner app** (online switch, today's numbers, consultations,
+  earnings with UPI withdrawals, working hours, incoming-request sheet)
+- **Wallet** topped up through Apple In-App Purchase (consumables `wallet_500`,
+  `wallet_1000`, `wallet_2000`, `wallet_5000`), verified by the `verifyApplePurchase`
+  Cloud Function into the same wallet as Android's Google Play top-ups. Expert calls
+  and Anayra (after her free minutes each day) are billed per minute on the server
+- Calls with experts: pre-session sheet (rate, balance, "Share my Anayra report"),
+  low-balance warning, cut-off when the wallet runs out, rating afterwards and the
+  expert's remedies summary
+- **Anayra**, the AI Vastu guide, in English or Hindi: a text chat with a free-minutes
+  bar, quick prompts, voice notes (recorded, transcribed, and her replies read aloud),
+  the classical texts behind each answer plus "Show web sources" (OpenAI web search),
+  thumbs up/down and "Report this answer" (Firestore `answerReports`). She marks her
+  suggestions right on shared photos and videos, and a **home scan** (a video
+  walk-through with the live compass, or an uploaded video/photo) gives a score,
+  numbered findings, fixes and a zone map. Her voice call is hidden for now
+  (`AnanyaAgent.callEnabled`), as on Android
+- Search on Home, notifications (including "expert is online now"), and one-to-one chat
 
 Builds with Xcode 14.2 or newer.
 
@@ -46,9 +53,9 @@ and choose your Team.
 Email/password auth, Firestore rules and the Cloud Functions are shared with
 Android — nothing else to set up for them.
 
-## Ananya's OpenAI key (optional)
+## Anayra's OpenAI key (optional)
 Copy `Config/Secrets.example.xcconfig` to `Config/Secrets.xcconfig` (keep it out of git)
-and set `OPENAI_API_KEY`. Without it Ananya answers with canned replies, like the
+and set `OPENAI_API_KEY`. Without it Anayra answers with canned replies, like the
 Android app without `OPENAI_API_KEY`. As on Android, a key built into the app can
 be extracted — route it through a Cloud Function before shipping.
 
@@ -58,16 +65,9 @@ Experts' phones ring through Firebase Cloud Messaging, like on Android:
    Personal Team).
 2. In the Apple Developer portal create an **APNs key**, then upload it in
    Firebase Console → Project settings → Cloud Messaging → Apple app configuration.
-3. iPhones only show pushes that carry a visible alert, so the shared Cloud
-   Functions (incoming calls, chat messages, likes and comments) need a small
-   addition. Apply
-   `functions-ios-push.patch` from this folder to the Android project and redeploy:
-   ```
-   cd "../VastuTalks 25"
-   git apply "../VastuTalks iOS/functions-ios-push.patch"
-   firebase deploy --only functions
-   ```
-   Android ignores the added `apns` block, so its behaviour doesn't change.
+3. iPhones only show pushes that carry a visible alert; the shared Cloud Functions
+   (in `../VastuTalks 25/functions`) already include the `apns` blocks for that.
+   Android ignores them.
 
 Each phone's push token belongs to the account signed in on it: signing in with a
 different account replaces the token, and signing out unlinks it. Pushes carry
@@ -84,7 +84,7 @@ also see the live incoming-call card, same as Android.
 ringing works.
 
 ## Where the AI call files go
-Each call with Ananya is saved as it happens to the app's
+Each call with Anayra is saved as it happens to the app's
 `Documents/AgentCalls/<call time>/` folder (transcript, board drawings, photos,
 videos), which shows in the **Files** app under *On My iPhone › Vastu Talks*.
 Drawings, photos and videos are also added to the photo library.
@@ -93,7 +93,10 @@ Drawings, photos and videos are also added to the photo library.
 - **Ringing:** iOS can't show a full-screen call over the lock screen without
   CallKit + VoIP pushes (which FCM can't send). It shows a notification banner
   with sound instead.
-- **Camera direction:** the compass maths is the same, using CoreMotion.
+- **Camera direction:** the compass maths is the same, using CoreMotion. Every
+  iPhone has a compass, so Android's direction picker for compass-less phones
+  isn't needed.
+- **Wallet:** App Store in-app purchase instead of Google Play Billing (same wallet).
 - **Caller's call history:** on Android the caller's history entry stores
   `call-<callId>` as the expert ID. iOS stores the expert's real uid, so the
   in-call screen shows the expert's proper profile picture.
@@ -109,3 +112,10 @@ The `.xcodeproj` is generated from `project.yml` with
 run `xcodegen generate` in this folder. Adding new Swift files under
 `VastuTalks/` also needs a regenerate (or add them in Xcode as usual).
 Homebrew can't build XcodeGen on macOS 12, so on that Mac add new files in Xcode.
+
+## App Store wallet setup
+1. In App Store Connect create four **consumable** in-app purchases with product IDs
+   `wallet_500`, `wallet_1000`, `wallet_2000` and `wallet_5000` (₹500 … ₹5000).
+2. Put the app's numeric Apple ID (App Store Connect → App Information) in
+   `APPLE_APP_ID` in `../VastuTalks 25/functions/billing.js`, then deploy the functions.
+   Until then sandbox purchases verify, but production ones are refused.

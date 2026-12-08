@@ -11,38 +11,59 @@ extension Color {
         )
     }
 
-    // Brand purples — taken directly from the provided screens
-    static let vastuVioletStart = Color(hex: 0x6A4CE0)
-    static let vastuVioletEnd = Color(hex: 0x8B3FE0)
-    static let vastuPinkEnd = Color(hex: 0xD6308E)
-    static let vastuPrimary = Color(hex: 0x5B3FE0)
+    // Palette from the "Vastu Talks (Make)" design (same as Android's Color.kt).
+    static let vastuPrimary = Color(hex: 0x6C5CE7)
+    static let vastuIndigo = Color(hex: 0x4F46E5)
     static let vastuPrimaryDark = Color(hex: 0x3D2B9E)
+    static let vastuPrimarySoft = Color(hex: 0xF3F0FF)
+    static let vastuLilac = Color(hex: 0xC084FC)
+    static let vastuSun = Color(hex: 0xFFD93D)
+    static let vastuCoral = Color(hex: 0xFF6B6B)
 
-    // Vastu-specific earth accents (used past the auth flow, for the
-    // expert-discovery / call surfaces so the app reads as "Vastu" and
-    // not generic fintech)
-    static let vastuCopper = Color(hex: 0xC86E4A)
-    static let vastuSaffron = Color(hex: 0xE8A33D)
+    // Night hero (login / register / Anayra / scan analysis)
+    static let nightDeep = Color(hex: 0x0F0B2E)
+    static let nightMid = Color(hex: 0x241A5C)
+    static let nightPlum = Color(hex: 0x3B1D6E)
+    static let nightOrbCore = Color(hex: 0x14103A)
+
+    // Text
+    static let textPrimary = Color(hex: 0x1A202C)
+    static let textBody = Color(hex: 0x4A5568)
+    static let textSecondary = Color(hex: 0x718096)
+    static let textHint = Color(hex: 0xA0AEC0)
+
+    // Surfaces
+    static let surfaceLight = Color(hex: 0xF7F7FB)
+    static let cardWhite = Color.white
+    static let inputFill = Color(hex: 0xF6F6F9)
+    static let cardBorder = Color(hex: 0xECECF3)
+    static let dividerLine = Color(hex: 0xEFEFF4)
+
+    // States
+    static let success = Color(hex: 0x16A34A)
+    static let danger = Color(hex: 0xEF4444)
+    static let onlineGreen = Color(hex: 0x22C55E)
+    static let starGold = Color(hex: 0xF5B301)
+    static let whatsAppGreen = Color(hex: 0x25D366)
+    static let errorText = Color(hex: 0xEF4444)
+    static let endCallRed = Color(hex: 0xF56565)
+    /// The Partner app's gold accent.
+    static let partnerGold = Color(hex: 0xFFD93D)
+
+    // Older names still used around the app, mapped onto the new palette.
+    static let vastuVioletStart = vastuPrimary
+    static let vastuVioletEnd = vastuIndigo
+    static let vastuPinkEnd = Color(hex: 0xDB2777)
+    static let vastuCharcoal = textPrimary
+    static let vastuCopper = vastuCoral
+    static let vastuSaffron = vastuSun
     static let vastuCream = Color(hex: 0xFBF6EE)
-    static let vastuCharcoal = Color(hex: 0x2B2B2B)
-
-    // Neutral surfaces
-    static let surfaceLight = Color(hex: 0xF7F6FB)
-    static let inputFill = Color(hex: 0xF1F0F6)
-    static let textSecondary = Color(hex: 0x6B6878)
-    static let textHint = Color(hex: 0x9C99A8)
-    static let success = Color(hex: 0x2E9E6B)
-    static let danger = Color(hex: 0xE0473E)
-    static let onlineGreen = Color(hex: 0x34C76B)
-    static let errorText = Color(hex: 0xD32F2F)
-
-    // Onboarding slide accents (slide 1 reuses vastuPrimary/PrimaryDark)
-    static let onboardingPinkStart = Color(hex: 0xEA5B7B)
-    static let onboardingPinkEnd = Color(hex: 0xD6308E)
-    static let onboardingGreenStart = Color(hex: 0x3FCE7A)
-    static let onboardingGreenEnd = Color(hex: 0x1FA85C)
-    static let walletGold = Color(hex: 0xF2B33D)
-    static let walletGoldDark = Color(hex: 0xE0902A)
+    static let walletGold = vastuSun
+    static let walletGoldDark = Color(hex: 0xCA8A04)
+    static let onboardingPinkStart = Color(hex: 0xF472B6)
+    static let onboardingPinkEnd = Color(hex: 0xDB2777)
+    static let onboardingGreenStart = Color(hex: 0x51CF66)
+    static let onboardingGreenEnd = Color(hex: 0x16A34A)
 
     // Whiteboard / sketch colors
     static let boardBlue = Color(hex: 0x3E8EDE)
@@ -51,18 +72,19 @@ extension Color {
 }
 
 enum Gradients {
-    static let auth = LinearGradient(
-        colors: [.vastuVioletStart, .vastuVioletEnd, .vastuPinkEnd],
-        startPoint: .top, endPoint: .bottom
-    )
-    static let primaryButton = LinearGradient(
-        colors: [.vastuVioletStart, Color(hex: 0x6F3FE0)],
-        startPoint: .leading, endPoint: .trailing
-    )
-    static let primaryHorizontal = LinearGradient(
-        colors: [.vastuPrimary, .vastuPrimaryDark],
-        startPoint: .leading, endPoint: .trailing
-    )
+    /// Dark hero at the top of sign in / create account.
+    static let night = LinearGradient(colors: [.nightDeep, .nightMid, .nightPlum], startPoint: .topLeading, endPoint: .bottomTrailing)
+    static let auth = night
+    /// Soft lavender wash behind onboarding, expert detail and chat.
+    static let softWash = LinearGradient(colors: [Color(hex: 0xEEF2FF), Color(hex: 0xFAF5FF), Color(hex: 0xFDF2F8)],
+                                         startPoint: .topLeading, endPoint: .bottomTrailing)
+    static let primaryButton = LinearGradient(colors: [.vastuPrimary, .vastuIndigo], startPoint: .leading, endPoint: .trailing)
+    static let primaryHorizontal = primaryButton
+    /// "AI Vastu" headline highlight.
+    static let sunsetText = LinearGradient(colors: [.vastuSun, Color(hex: 0xF472B6), .vastuLilac], startPoint: .leading, endPoint: .trailing)
+    /// Behind calls with a human expert.
+    static let expertCall = LinearGradient(colors: [Color(hex: 0x6C5CE7), Color(hex: 0x7E22CE), Color(hex: 0x3730A3)],
+                                           startPoint: .topLeading, endPoint: .bottomTrailing)
 }
 
 /// Shared tones for the agent call's dark surfaces.
@@ -76,16 +98,23 @@ enum CallTones {
 }
 
 extension Font {
-    /// The Android app's typography is bold throughout (every Material
-    /// text style is FontWeight.Bold), so bold is the default here too.
+    /// Poppins, the design's typeface (bundled in Resources/Fonts). Bold by
+    /// default, as most of the older screens expect.
     static func vt(_ size: CGFloat, _ weight: Font.Weight = .bold) -> Font {
-        .system(size: size, weight: weight)
+        let name: String
+        switch weight {
+        case .bold, .heavy, .black: name = "Poppins-Bold"
+        case .semibold: name = "Poppins-SemiBold"
+        case .medium: name = "Poppins-Medium"
+        default: name = "Poppins-Regular"
+        }
+        return .custom(name, size: size)
     }
 }
 
 /// "Ananya Verma" -> "AV", for avatar placeholders.
 func initials(_ name: String) -> String {
-    name.split(separator: " ").compactMap { $0.first }.prefix(2).map(String.init).joined()
+    name.split(separator: " ").compactMap { $0.first }.prefix(2).map(String.init).joined().uppercased()
 }
 
 func pravatarURL(_ seed: String) -> URL? {

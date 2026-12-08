@@ -24,6 +24,8 @@ final class HomeViewModel: ObservableObject {
     @Published private(set) var unreadNotifications: Int64 = 0
     /// Unread chat messages across all chats, for the badge on the messages icon.
     @Published private(set) var unreadMessages: Int64 = 0
+    /// Expert accounts: their finished calls, newest first (Partner app's Sessions).
+    @Published private(set) var callHistory: [CallHistoryEntry] = []
 
     private let userRepository = UserRepository()
     private let signaling = CallSignalingRepository()
@@ -134,6 +136,10 @@ final class HomeViewModel: ObservableObject {
         Task { try? await postRepository.delete(postId) }
     }
 
+    func loadCallHistory() {
+        Task { if let list = try? await CallHistoryRepository().fetchHistory() { callHistory = list } }
+    }
+
     func setOnline(_ online: Bool) {
         Task { try? await userRepository.setOnline(online) }
     }
@@ -142,30 +148,58 @@ final class HomeViewModel: ObservableObject {
 struct HomeView: View {
     @StateObject private var viewModel = HomeViewModel()
     @ObservedObject private var router = AppRouter.shared
+    @ObservedObject private var wallet = Wallet.shared
+
+    private var firstName: String {
+        let name = (Auth.auth().currentUser?.displayName ?? "").trimmingCharacters(in: .whitespaces)
+        return name.split(separator: " ").first.map(String.init) ?? "there"
+    }
 
     var body: some View {
+        if viewModel.role == .vastuExpert {
+            // Experts get the Partner app (design: "Expert App").
+            ExpertAppView(viewModel: viewModel)
+                .ignoresSafeArea(edges: .top)
+                .onAppear { viewModel.start() }
+        } else {
+            userHome
+        }
+    }
+
+    private var userHome: some View {
         VStack(spacing: 0) {
-            // Top bar
+            // Top bar: menu (profile), greeting, wallet (or messages for experts) and notifications.
             HStack(spacing: 0) {
-                Button { router.push(.profile) } label: {
-                    Image(systemName: "line.3.horizontal")
-                        .font(.system(size: 20, weight: .semibold))
-                        .foregroundColor(.vastuCharcoal)
-                        .frame(width: 44, height: 44)
+                SquareIconButton(icon: "line.3.horizontal", label: "Menu") { router.push(.profile) }
+                VStack(alignment: .leading, spacing: 0) {
+                    Text("Namaste,").font(.vt(11.5, .regular)).foregroundColor(.textSecondary)
+                    Text(firstName).font(.vt(16, .bold)).foregroundColor(.textPrimary).lineLimit(1)
                 }
-                .accessibilityLabel("Menu")
-                Spacer()
-                VStack(spacing: 2) {
-                    Text("Vastu Experts").font(.vt(20)).foregroundColor(.vastuPrimary)
-                    Text(viewModel.role == .vastuExpert ? "Your expert dashboard" : "Connect with certified consultants")
-                        .font(.vt(12)).foregroundColor(.textSecondary)
+                .padding(.leading, 12)
+                Spacer(minLength: 8)
+                if viewModel.role == .normalUser {
+                    Button { router.push(.profile) } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "wallet.pass").font(.system(size: 13))
+                            Text(wallet.balanceText).font(.vt(12, .bold))
+                        }
+                        .foregroundColor(.vastuPrimary)
+                        .padding(.horizontal, 12).frame(height: 36)
+                        .background(Capsule().fill(Color.white))
+                        .overlay(Capsule().stroke(Color.cardBorder, lineWidth: 1))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Wallet, \(wallet.balanceText)")
+                } else {
+                    SquareIconButton(icon: "bubble.left.and.bubble.right", label: "Messages") { router.push(.chats) }
+                        .overlay(alignment: .topTrailing) {
+                            if viewModel.unreadMessages > 0 { CountBadge(count: viewModel.unreadMessages).offset(x: 4, y: -4) }
+                        }
                 }
-                Spacer()
-                badgeButton("bubble.left.and.bubble.right", label: "Messages", count: viewModel.unreadMessages) { router.push(.chats) }
-                badgeButton("bell", label: "Notifications", count: viewModel.unreadNotifications) { router.push(.notifications) }
+                SquareIconButton(icon: "bell", label: "Notifications", badge: viewModel.unreadNotifications > 0) { router.push(.notifications) }
+                    .padding(.leading, 8)
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 16)
+            .padding(.horizontal, 20).padding(.top, 10).padding(.bottom, 4)
 
             switch viewModel.role {
             case .none:
@@ -173,7 +207,7 @@ struct HomeView: View {
                 ProgressView().tint(.vastuPrimary).scaleEffect(1.3)
                 Spacer()
             case .vastuExpert:
-                ExpertDashboard(viewModel: viewModel)
+                EmptyView()
             case .normalUser:
                 NormalUserHome(viewModel: viewModel)
             }
@@ -198,211 +232,7 @@ struct HomeView: View {
 
 // MARK: - Expert dashboard
 
-private struct ExpertDashboard: View {
-    @ObservedObject var viewModel: HomeViewModel
-
-    @ObservedObject private var agora = AgoraCallManager.shared
-    @State private var isAccepting = false
-    @State private var acceptError: String?
-    @State private var acceptedCall: CallRequest?
-    @State private var editingDetails = false
-    @State private var visible = false
-
-    var body: some View {
-        let me = viewModel.myExpertProfile
-        ScrollView {
-            VStack(alignment: .leading, spacing: 0) {
-                // The expert as users see them; tap the photo to change it.
-                HStack(spacing: 16) {
-                    ProfilePhotoEditor(photo: me?.photo ?? "", name: me?.name ?? "", size: 64,
-                                       picked: viewModel.pendingPhoto, onPicked: { viewModel.updatePhoto($0) })
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(me?.name ?? "").font(.vt(17)).foregroundColor(.vastuCharcoal).lineLimit(1)
-                        Text(me?.displaySpecialty ?? "").font(.vt(13)).foregroundColor(.vastuPrimary)
-                        Text(viewModel.pendingPhoto != nil ? "Saving your photo…"
-                             : viewModel.photoError ?? ((me?.photo ?? "").isEmpty ? "Tap the photo to add one — users see it when choosing an expert"
-                                                       : "Tap the photo to change it"))
-                            .font(.vt(12, .medium)).foregroundColor(viewModel.photoError != nil ? .danger : .textSecondary)
-                    }
-                    Spacer(minLength: 0)
-                }
-                .padding(16)
-                .background(RoundedRectangle(cornerRadius: 18).fill(Color.white))
-
-                if let me = me {
-                    detailsCard(me).padding(.top, 8)
-                }
-
-                // Availability switch: shows users whether the expert is around. Offline
-                // experts can still be called — their phone rings through a push.
-                let isOnline = me?.isOnline ?? true
-                HStack(spacing: 12) {
-                    Circle().fill(isOnline ? Color.onlineGreen : .textSecondary).frame(width: 10, height: 10)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(isOnline ? "You're online" : "You're offline").font(.vt(15)).foregroundColor(.vastuCharcoal)
-                        Text(isOnline ? "Users can call you for audio and video consultations" : "Users can still call you — your phone will ring")
-                            .font(.vt(12, .medium)).foregroundColor(.textSecondary)
-                    }
-                    Spacer()
-                    Toggle("", isOn: Binding(get: { isOnline }, set: { viewModel.setOnline($0) }))
-                        .labelsHidden().tint(.onlineGreen)
-                }
-                .padding(.horizontal, 18).padding(.vertical, 12)
-                .background(RoundedRectangle(cornerRadius: 18).fill(Color.white))
-                .padding(.top, 12)
-
-                if let call = viewModel.incomingCall {
-                    incomingCard(call).padding(.top, 16)
-                }
-
-                // The expert's posts, shown in every user's Posts tab.
-                HStack {
-                    Text("Your posts").font(.vt(16)).foregroundColor(.vastuCharcoal)
-                    Spacer()
-                    Button { AppRouter.shared.push(.createPost) } label: {
-                        HStack(spacing: 4) {
-                            Image(systemName: "plus").font(.system(size: 13, weight: .bold))
-                            Text("New post").font(.vt(13))
-                        }
-                        .foregroundColor(.white)
-                        .padding(.horizontal, 14).padding(.vertical, 8)
-                        .background(RoundedRectangle(cornerRadius: 12).fill(Color.vastuPrimary))
-                    }
-                    .buttonStyle(.plain)
-                }
-                .padding(.top, 20)
-                .padding(.bottom, 12)
-
-                if viewModel.posts.isEmpty {
-                    Text("Share Vastu tips and updates — your posts appear in every user's Posts tab.")
-                        .font(.vt(13, .medium)).foregroundColor(.textSecondary).padding(.vertical, 8)
-                } else {
-                    LazyVStack(spacing: 12) {
-                        ForEach(viewModel.posts) { post in
-                            PostCard(post: post, liked: viewModel.likedPostIds.contains(post.id),
-                                     onLike: { viewModel.toggleLike(post.id) },
-                                     onOpen: { AppRouter.shared.push(.postDetail(postId: post.id)) },
-                                     onDelete: { viewModel.deletePost(post.id) })
-                        }
-                    }
-                }
-                Spacer().frame(height: 20)
-            }
-            .padding(.horizontal, 20)
-        }
-        .sheet(isPresented: $editingDetails) {
-            if let me = viewModel.myExpertProfile {
-                EditExpertDetailsSheet(me: me) { await viewModel.updateDetails(city: $0, experienceYears: $1, bio: $2) }
-            }
-        }
-        // While this screen is in front it shows and rings for incoming calls itself,
-        // so the push banner doesn't ring as well (see IncomingCallAlerts).
-        .onAppear {
-            visible = true
-            IncomingCallAlerts.inAppRingerVisible = true
-            updateRinging()
-        }
-        .onDisappear {
-            visible = false
-            IncomingCallAlerts.inAppRingerVisible = false
-            IncomingCallAlerts.stopRinging()
-        }
-        .onChange(of: viewModel.incomingCall?.callId) { _ in updateRinging() }
-        .onChange(of: isAccepting) { _ in updateRinging() }
-        .onChange(of: agora.connectionState) { state in
-            guard state == .joined, let call = acceptedCall else { return }
-            AppRouter.shared.push(.liveInCall(channelName: call.channelName, peerName: call.callerName, callType: call.type))
-            acceptedCall = nil
-            isAccepting = false
-        }
-    }
-
-    /// One ringer: the card rings while it's waiting for an answer, and takes
-    /// over from the push notification if that arrived first.
-    private func updateRinging() {
-        if visible, let call = viewModel.incomingCall, !isAccepting {
-            IncomingCallAlerts.clearNotification(callId: call.callId)
-            IncomingCallAlerts.startRinging()
-        } else {
-            IncomingCallAlerts.stopRinging()
-        }
-    }
-
-    /// What users see on the expert's card and profile — city, experience and About — with Edit.
-    private func detailsCard(_ me: ExpertProfile) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 8) {
-                InfoPill(icon: "rosette", text: me.experienceYears > 0 ? "\(me.experienceYears) yrs" : "Experience not set")
-                InfoPill(icon: "mappin.circle.fill", text: me.city.isEmpty ? "City not set" : me.city, tint: .danger)
-                Spacer()
-                Button("Edit") { editingDetails = true }.font(.vt(14)).foregroundColor(.vastuPrimary)
-            }
-            Text(me.bio.isEmpty ? "Add a short introduction so users know how you can help." : me.bio)
-                .font(.vt(13, .medium)).foregroundColor(.textSecondary).lineLimit(3).lineSpacing(3)
-        }
-        .padding(16)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: 18).fill(Color.white))
-    }
-
-    private func incomingCard(_ call: CallRequest) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
-            Text(call.type == .video ? "Incoming video call" : "Incoming audio call").font(.vt(13)).foregroundColor(.textSecondary)
-            Text(call.callerName).font(.vt(18)).foregroundColor(.vastuCharcoal)
-            if let error = acceptError {
-                Text(error).font(.vt(12)).foregroundColor(.danger).padding(.top, 8)
-            }
-            Spacer().frame(height: 16)
-            if isAccepting {
-                ProgressView().tint(.vastuPrimary).frame(maxWidth: .infinity)
-            } else {
-                HStack(spacing: 12) {
-                    pillButton("Decline", color: .danger) {
-                        Task { try? await CallSignalingRepository().updateStatus(callId: call.callId, status: .declined) }
-                    }
-                    pillButton("Accept", color: .success) { accept(call) }
-                }
-            }
-        }
-        .padding(20)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: 18).fill(Color.white))
-    }
-
-    private func accept(_ call: CallRequest) {
-        isAccepting = true
-        acceptError = nil
-        Task {
-            do {
-                try await CallSignalingRepository().updateStatus(callId: call.callId, status: .accepted)
-            } catch {
-                acceptError = error.localizedDescription
-                isAccepting = false
-                return
-            }
-            await CallPermissions.request(video: call.type == .video)
-            do {
-                let token = try await TokenRepository().fetchOrCreateExpertToken(expertUid: call.calleeUid, channelName: call.channelName)
-                acceptedCall = call
-                AgoraCallManager.shared.joinChannel(channelName: call.channelName, token: token, isVideoCall: call.type == .video)
-            } catch {
-                acceptError = error.localizedDescription
-                isAccepting = false
-            }
-        }
-    }
-
-    private func pillButton(_ title: String, color: Color, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Text(title).font(.vt(16)).foregroundColor(.white)
-                .frame(maxWidth: .infinity).frame(height: 48)
-                .background(Capsule().fill(color))
-        }
-        .buttonStyle(.plain)
-    }
-}
-
-private struct EditExpertDetailsSheet: View {
+struct EditExpertDetailsSheet: View {
     let me: ExpertProfile
     let onSave: (_ city: String, _ experienceYears: Int, _ bio: String) async -> String?
 
@@ -472,158 +302,447 @@ private struct EditExpertDetailsSheet: View {
 
 // MARK: - Normal user
 
-private enum HomeTab { case experts, posts }
+private enum HomeTab: Int { case experts, posts, store }
+
+/// The design's category chips, matched against the expert's specialty.
+private struct HomeCategory: Equatable {
+    let label: String
+    let keywords: [String]
+    func matches(_ e: ExpertProfile) -> Bool {
+        keywords.isEmpty || keywords.contains { e.specialty.lowercased().contains($0) }
+    }
+}
+
+private let homeCategories = [
+    HomeCategory(label: "All", keywords: []),
+    HomeCategory(label: "Home", keywords: ["residential", "home", "interior", "feng"]),
+    HomeCategory(label: "Office", keywords: ["commercial", "office", "industrial"]),
+    HomeCategory(label: "Astrology", keywords: ["astrology", "spiritual"]),
+    HomeCategory(label: "Land", keywords: ["plot", "land", "traditional", "temple"])
+]
+
+/// Likes shown beside the rating: "0" until calls are rated, "1.6k" from a thousand up.
+func likesLabel(_ likes: Int) -> String {
+    likes < 1000 ? "\(likes)" : String(format: "%.1fk", Double(likes) / 1000)
+}
+
+/// The design's two-state dot: green online, grey offline (busy counts as online).
+private func directoryDotColor(_ expert: ExpertProfile, now: Int64) -> Color {
+    expert.isPresent(at: now) ? .onlineGreen : .textHint
+}
 
 private struct NormalUserHome: View {
     @ObservedObject var viewModel: HomeViewModel
-    @State private var tab = HomeTab.experts
-    @State private var query = ""
-    @FocusState private var searchFocused: Bool
-
-    private var terms: [String] {
-        query.lowercased().split(whereSeparator: \.isWhitespace).map(String.init)
-    }
-
-    private func matches(_ haystack: String) -> Bool {
-        let text = haystack.lowercased()
-        return terms.allSatisfy { text.contains($0) }
-    }
+    @ObservedObject private var stats = ExpertStats.shared
+    @ObservedObject private var following = Following.shared
+    @State private var tabIndex = 0
+    @State private var category = homeCategories[0]
+    @State private var toast: String?
+    @State private var preSessionFor: ExpertProfile?
 
     var body: some View {
-        let experts = viewModel.experts.sortedForDirectory(now: viewModel.nowMillis)
-        let shownExperts = terms.isEmpty ? experts : experts.filter { matches("\($0.name) \($0.specialty) \($0.city) \($0.bio)") }
-        let shownPosts = terms.isEmpty ? viewModel.posts : viewModel.posts.filter { matches("\($0.text) \($0.authorName) \($0.authorSpecialty)") }
-        VStack(spacing: 0) {
-            // Ananya, the AI Vastu agent — always available, no human
-            // expert needs to be online. Chat or call her (the call can
-            // switch between audio and video); both offer the room scan.
-            AnanyaCard()
-                .padding(.horizontal, 20)
-
-            Spacer().frame(height: 12)
-
-            // Search: narrows the open tab — experts by name, specialty or
-            // city; posts by their text or author.
-            HStack(spacing: 10) {
-                Image(systemName: "magnifyingglass").font(.system(size: 17)).foregroundColor(.textSecondary)
-                TextField(tab == .experts ? "Search by name, specialty or city" : "Search posts", text: $query)
-                    .font(.vt(14, .regular))
-                    .foregroundColor(.vastuCharcoal)
-                    .tint(.vastuPrimary)
-                    .submitLabel(.search)
-                    .autocorrectionDisabled()
-                    .focused($searchFocused)
-                    .onSubmit { searchFocused = false }
-                if !query.isEmpty {
-                    Button {
-                        query = ""
-                        searchFocused = false
-                    } label: {
-                        Image(systemName: "xmark.circle.fill").font(.system(size: 17)).foregroundColor(.textSecondary)
-                            .frame(width: 36, height: 36)
-                    }
-                    .accessibilityLabel("Clear search")
-                }
-            }
-            .padding(.leading, 16)
-            .padding(.trailing, 6)
-            .frame(height: 48)
-            .background(RoundedRectangle(cornerRadius: 16).fill(Color.white))
-            .padding(.horizontal, 20)
-
-            Spacer().frame(height: 16)
-
-            SegmentTabs(
-                options: [(HomeTab.experts, "Experts", nil), (HomeTab.posts, "Posts", nil)],
-                selection: $tab,
-                height: 40, cornerRadius: 20, innerRadius: 16, fontSize: 13, unselectedColor: .textSecondary
-            )
-            .padding(.horizontal, 20)
-
-            Spacer().frame(height: 16)
-
-            switch tab {
-            case .experts:
-                ExpertsTab(experts: shownExperts, now: viewModel.nowMillis, expertsError: viewModel.expertsError,
-                           searching: !terms.isEmpty)
-            case .posts:
-                PostsFeed(viewModel: viewModel, posts: shownPosts)
-            }
-        }
-    }
-}
-
-private struct ExpertsTab: View {
-    let experts: [ExpertProfile]
-    let now: Int64
-    let expertsError: String?
-    var searching = false
-
-    var body: some View {
-        ScrollView {
-            VStack(spacing: 0) {
-                HStack(spacing: 14) {
-                    RoundedRectangle(cornerRadius: 14)
-                        .fill(Color.white.opacity(0.2))
-                        .frame(width: 44, height: 44)
-                        .overlay(Image(systemName: "sparkles").font(.system(size: 20, weight: .bold)).foregroundColor(.white))
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Top Rated Consultants").font(.vt(16)).foregroundColor(.white)
-                        Text("\(experts.filter { $0.isPresent(at: now) }.count) online now").font(.vt(13)).foregroundColor(.white.opacity(0.85))
-                    }
-                    Spacer()
-                }
-                .padding(18)
-                .background(RoundedRectangle(cornerRadius: 20).fill(Gradients.primaryHorizontal))
-                .padding(.horizontal, 20)
-
-                Spacer().frame(height: 20)
-
-                LazyVStack(spacing: 14) {
-                    if let error = expertsError {
-                        Text("Couldn't load experts: \(error)").font(.vt(13)).foregroundColor(.danger)
-                            .frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 4)
-                    } else if experts.isEmpty {
-                        Text(searching ? "No experts match your search." : "No experts have joined yet — check back soon.")
-                            .font(.vt(13)).foregroundColor(.textSecondary)
-                            .frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 4)
-                    } else {
-                        ForEach(experts) { expert in
-                            LiveExpertCard(expert: expert, now: now)
+        let now = viewModel.nowMillis
+        let experts = viewModel.experts.sortedForDirectory(now: now)
+        let shown = experts.filter { category.matches($0) }
+        // "Top rated & most loved": the six best by rating, then reviews.
+        let topRated = Array(experts.sorted {
+            let a = ExpertDisplayExtras.forExpert($0.uid), b = ExpertDisplayExtras.forExpert($1.uid)
+            return a.rating != b.rating ? a.rating > b.rating : a.reviewCount > b.reviewCount
+        }.prefix(6))
+        ZStack(alignment: .top) {
+            ScrollView(showsIndicators: false) {
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    AnayraCard().padding(.horizontal, 20).padding(.top, 16)
+                    TrustBanner().padding(.horizontal, 20).padding(.top, 12)
+                    UnderlineTabs(labels: ["Experts", "Posts", "Vastu Store"], selected: $tabIndex)
+                        .padding(.horizontal, 20).padding(.top, 18)
+                    switch HomeTab(rawValue: tabIndex) ?? .experts {
+                    case .experts:
+                        if !topRated.isEmpty {
+                            HStack {
+                                Text("Top rated & most loved").font(.vt(14, .semibold)).foregroundColor(.textPrimary)
+                                Spacer()
+                                StatusLegend()
+                            }
+                            .padding(.horizontal, 20).padding(.top, 20)
+                            ScrollView(.horizontal, showsIndicators: false) {
+                                HStack(alignment: .top, spacing: 18) {
+                                    ForEach(topRated) { expert in
+                                        TopRatedItem(expert: expert, now: now) {
+                                            AppRouter.shared.push(.expertProfile(uid: expert.uid, name: expert.name))
+                                        }
+                                    }
+                                }
+                                .padding(.horizontal, 20).padding(.top, 14).padding(.bottom, 2)
+                            }
                         }
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 6) {
+                                ForEach(homeCategories, id: \.label) { c in
+                                    Button { category = c } label: {
+                                        Text(c.label).font(.vt(12, .semibold))
+                                            .foregroundColor(c == category ? .white : .textBody)
+                                            .padding(.horizontal, 12).frame(height: 30)
+                                            .background(Capsule().fill(c == category ? Color.textPrimary : Color(hex: 0xEEEEF4)))
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                            .padding(.horizontal, 20).padding(.top, 22).padding(.bottom, 4)
+                        }
+                        if let error = viewModel.expertsError {
+                            Text("Couldn't load experts: \(error)").font(.vt(12.5, .regular)).foregroundColor(.danger).padding(20)
+                        } else if shown.isEmpty {
+                            Text(experts.isEmpty ? "No experts have joined yet. Check back soon." : "No experts match your search.")
+                                .font(.vt(12.5, .regular)).foregroundColor(.textSecondary).multilineTextAlignment(.center)
+                                .frame(maxWidth: .infinity).padding(.horizontal, 30).padding(.vertical, 30)
+                        } else {
+                            ForEach(shown) { expert in
+                                ExpertRow(expert: expert, now: now,
+                                          onCall: { preSessionFor = expert },
+                                          onToast: { toast = $0 })
+                            }
+                        }
+                    case .posts:
+                        if viewModel.posts.isEmpty {
+                            Text("No posts yet. Tips and updates from Vastu experts will show up here.")
+                                .font(.vt(12.5, .regular)).foregroundColor(.textSecondary).multilineTextAlignment(.center)
+                                .frame(maxWidth: .infinity).padding(30)
+                        } else {
+                            ForEach(viewModel.posts) { post in
+                                PostCard(post: post, liked: viewModel.likedPostIds.contains(post.id),
+                                         onLike: { viewModel.toggleLike(post.id) },
+                                         onOpen: { AppRouter.shared.push(.postDetail(postId: post.id)) },
+                                         onAuthorTap: { AppRouter.shared.push(.expertProfile(uid: post.authorUid, name: post.authorName)) },
+                                         following: following.uids.contains(post.authorUid),
+                                         onFollow: { following.toggle(post.authorUid) })
+                                    .padding(.horizontal, 20).padding(.top, 14)
+                            }
+                        }
+                    case .store:
+                        VastuStore(onToast: { toast = $0 })
                     }
                 }
-                .padding(.horizontal, 20)
-                .padding(.vertical, 12)
+                .padding(.bottom, 24)
+            }
+            if let message = toast {
+                DesignToast(text: message).padding(.top, 14).transition(.opacity)
+            }
+        }
+        .animation(.easeInOut(duration: 0.2), value: toast)
+        .task(id: toast) {
+            guard toast != nil else { return }
+            try? await Task.sleep(nanoseconds: 1_800_000_000)
+            toast = nil
+        }
+        .overlay {
+            if let expert = preSessionFor {
+                PreSessionSheet(
+                    expert: expert, now: viewModel.nowMillis, video: true,
+                    onDismiss: { preSessionFor = nil },
+                    onStart: { share in
+                        preSessionFor = nil
+                        startExpertCall(share: share) {
+                            AppRouter.shared.push(.liveCalling(calleeUid: expert.uid, calleeName: expert.name, callType: .video))
+                        }
+                    },
+                    onSeeOnline: { tabIndex = HomeTab.experts.rawValue },
+                    onToast: { toast = $0 }
+                )
             }
         }
     }
 }
 
-/// Ananya, the AI Vastu expert, with her two ways in: chat and call.
-private struct AnanyaCard: View {
+/// The design's green promise under Anayra's card.
+private struct TrustBanner: View {
     var body: some View {
-        VStack(spacing: 12) {
-            HStack(spacing: 12) {
-                RoundedRectangle(cornerRadius: 10)
-                    .fill(Color.vastuPrimary.opacity(0.1))
-                    .frame(width: 36, height: 36)
-                    .overlay(Image(systemName: "sparkles").font(.system(size: 16)).foregroundColor(.vastuPrimary))
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Ask Vastu Expert").font(.vt(14)).foregroundColor(.vastuCharcoal)
-                    Text("Available anytime · English or Hindi · share room photos").font(.vt(11)).foregroundColor(.textSecondary)
-                }
-                Spacer()
+        HStack(spacing: 10) {
+            Image(systemName: "checkmark.shield").font(.system(size: 16)).foregroundColor(Color(hex: 0x15803D))
+            VStack(alignment: .leading, spacing: 1) {
+                Text("Practical remedies, never fear-based predictions.").font(.vt(12.5, .semibold)).foregroundColor(Color(hex: 0x14532D))
+                Text("Every expert is verified: ID, certificates and a test consultation.").font(.vt(12, .regular)).foregroundColor(Color(hex: 0x166534))
             }
-            HStack(spacing: 8) {
-                CallChip(icon: "bubble.left.and.bubble.right.fill", label: "Chat") { AppRouter.shared.push(.agentChat) }
-                if AnanyaAgent.callEnabled {
-                    CallChip(icon: "phone.fill", label: "Call") { AppRouter.shared.push(.agentCalling(video: false)) }
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 12).padding(.vertical, 10)
+        .background(RoundedRectangle(cornerRadius: 14).fill(Color(hex: 0xECFDF5)))
+    }
+}
+
+/// Anayra, the AI Vastu guide: scan the home, or ask her in chat.
+private struct AnayraCard: View {
+    var body: some View {
+        DesignCard(radius: 20) {
+            VStack(spacing: 14) {
+                HStack(spacing: 12) {
+                    AiOrb(size: 48, iconSize: 22)
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(spacing: 6) {
+                            Text(AnanyaAgent.name).font(.vt(15, .bold)).foregroundColor(.textPrimary)
+                            Text("AI").font(.vt(9.5, .bold)).kerning(0.4).foregroundColor(.vastuPrimary)
+                                .padding(.horizontal, 6).padding(.vertical, 2)
+                                .background(RoundedRectangle(cornerRadius: 6).fill(Color.vastuPrimarySoft))
+                        }
+                        (Text("Your Vastu guide · ").foregroundColor(.textSecondary)
+                         + Text("10 min free").foregroundColor(.success).font(.vt(11.5, .semibold)))
+                            .font(.vt(11.5, .regular))
+                    }
+                    Spacer(minLength: 0)
+                }
+                HStack(spacing: 8) {
+                    PrimaryButton(text: "Scan home", icon: "viewfinder", height: 44, radius: 12, fontSize: 12.5) {
+                        AppRouter.shared.push(.roomScan)
+                    }
+                    OutlineButton(text: "Ask \(AnanyaAgent.name)", icon: "bubble.left", height: 44, radius: 12, fontSize: 12.5) {
+                        AppRouter.shared.push(.agentChat)
+                    }
                 }
             }
         }
-        .padding(14)
+    }
+}
+
+private struct StatusLegend: View {
+    var body: some View {
+        HStack(spacing: 10) {
+            ForEach([("Online", Color.onlineGreen), ("Offline", Color.textHint)], id: \.0) { label, color in
+                HStack(spacing: 3) {
+                    Circle().fill(color).frame(width: 6, height: 6)
+                    Text(label).font(.vt(10.5, .regular)).foregroundColor(.textHint)
+                }
+            }
+        }
+    }
+}
+
+private struct StatusDot: View {
+    let color: Color
+    var size: CGFloat = 12
+
+    var body: some View {
+        Circle().fill(color).padding(2).background(Circle().fill(Color.surfaceLight)).frame(width: size, height: size)
+    }
+}
+
+/// Round photo with status dot, first name, then ★ rating and ♥ likes.
+private struct TopRatedItem: View {
+    let expert: ExpertProfile
+    let now: Int64
+    let onOpen: () -> Void
+
+    var body: some View {
+        let extras = ExpertDisplayExtras.forExpert(expert.uid)
+        let trimmed = expert.name.hasPrefix("Dr. ") ? String(expert.name.dropFirst(4)) : expert.name
+        Button(action: onOpen) {
+            VStack(spacing: 0) {
+                ProfileAvatar(photo: expert.photo, name: expert.name, size: 60, cornerRadius: 30)
+                    .overlay(alignment: .bottomTrailing) { StatusDot(color: directoryDotColor(expert, now: now)).offset(x: -2, y: -2) }
+                Text(trimmed.split(separator: " ").first.map(String.init) ?? trimmed)
+                    .font(.vt(11.5, .semibold)).foregroundColor(.textPrimary).lineLimit(1).padding(.top, 6)
+                HStack(spacing: 2) {
+                    Image(systemName: "star.fill").font(.system(size: 8)).foregroundColor(.starGold)
+                    Text(extras.ratingLabel).font(.vt(10, .regular)).foregroundColor(.textSecondary)
+                    Image(systemName: "heart.fill").font(.system(size: 8)).foregroundColor(Color(hex: 0xF87171)).padding(.leading, 4)
+                    Text(likesLabel(extras.likes)).font(.vt(10, .regular)).foregroundColor(.textSecondary)
+                }
+                .lineLimit(1).fixedSize()
+                .padding(.top, 6)
+            }
+            .frame(width: 64)
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+/// One expert in the directory list: photo with status dot, name, specialty,
+/// a status pill ("Online" / "Offline · back 10 AM"), ★ rating · rate, then
+/// video call and chat — or, while they're offline, "Notify me".
+private struct ExpertRow: View {
+    let expert: ExpertProfile
+    let now: Int64
+    let onCall: () -> Void
+    let onToast: (String) -> Void
+    @ObservedObject private var notify = NotifyWhenOnline.shared
+    @ObservedObject private var wallet = Wallet.shared
+
+    var body: some View {
+        let router = AppRouter.shared
+        let extras = ExpertDisplayExtras.forExpert(expert.uid)
+        let online = expert.isPresent(at: now)
+        let busy = online && expert.isBusy(at: now)
+        let notified = notify.experts.contains(expert.uid)
+        let pill: (String, Color, Color) = busy ? ("Busy · back soon", Color(hex: 0xFEF3C7), Color(hex: 0xB45309))
+            : online ? ("Online", Color(hex: 0xECFDF5), Color(hex: 0x15803D))
+            : ("Offline" + (expert.backLabel(now: now).map { " · \($0)" } ?? ""), Color(hex: 0xF1F1F5), Color(hex: 0x4B5563))
+        VStack(spacing: 0) {
+            HStack(spacing: 12) {
+                Button { router.push(.expertProfile(uid: expert.uid, name: expert.name)) } label: {
+                    HStack(spacing: 12) {
+                        ProfileAvatar(photo: expert.photo, name: expert.name, size: 52, cornerRadius: 14)
+                            .overlay(alignment: .bottomTrailing) { StatusDot(color: directoryDotColor(expert, now: now)).offset(x: 2, y: 2) }
+                        VStack(alignment: .leading, spacing: 0) {
+                            HStack(spacing: 4) {
+                                Text(expert.name).font(.vt(13.5, .semibold)).foregroundColor(.textPrimary).lineLimit(1)
+                                Image(systemName: "checkmark.seal.fill").font(.system(size: 12)).foregroundColor(.vastuPrimary)
+                                    .accessibilityLabel("Verified")
+                            }
+                            Text(expert.displaySpecialty).font(.vt(12, .regular)).foregroundColor(Color(hex: 0x5B6475)).lineLimit(1).padding(.top, 2)
+                            HStack(spacing: 4) {
+                                Circle().fill(directoryDotColor(expert, now: now)).frame(width: 6, height: 6)
+                                Text(pill.0).font(.vt(12, .semibold)).foregroundColor(pill.2).lineLimit(1)
+                            }
+                            .padding(.horizontal, 7).padding(.vertical, 1)
+                            .background(Capsule().fill(pill.1))
+                            .padding(.top, 4)
+                            HStack(spacing: 0) {
+                                Image(systemName: "star.fill").font(.system(size: 10)).foregroundColor(.starGold)
+                                Text(" \(extras.ratingLabel)").font(.vt(12, .semibold)).foregroundColor(.textPrimary)
+                                Text("  ·  ").font(.vt(12, .regular)).foregroundColor(Color(hex: 0x5B6475))
+                                Text("₹\(wallet.expertRatePerMin)/min").font(.vt(12, .semibold)).foregroundColor(.textPrimary)
+                            }
+                            .padding(.top, 4)
+                        }
+                        Spacer(minLength: 0)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                if online {
+                    HStack(spacing: 6) {
+                        Button(action: onCall) {
+                            Image(systemName: "video").font(.system(size: 15)).foregroundColor(busy ? .textHint : Color(hex: 0x4A5568))
+                                .frame(width: 42, height: 42)
+                                .background(Circle().fill(Color.white))
+                                .overlay(Circle().stroke(Color.cardBorder, lineWidth: 1))
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(busy)
+                        .accessibilityLabel("Video call \(expert.name)")
+                        Button { router.push(.conversation(otherUid: expert.uid, otherName: expert.name)) } label: {
+                            Image(systemName: "bubble.left").font(.system(size: 15)).foregroundColor(.white)
+                                .frame(width: 42, height: 42)
+                                .background(Circle().fill(Color.vastuPrimary))
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Chat with \(expert.name)")
+                    }
+                } else {
+                    Button {
+                        let on = notify.toggle(expert.uid)
+                        let parts = expert.name.split(separator: " ").map(String.init)
+                        let short = parts.count >= 2 ? parts[parts.count - 2] : (parts.first ?? expert.name)
+                        onToast(on ? "We’ll notify you when \(short) is online" : "Notification off")
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "bell").font(.system(size: 13))
+                            Text(notified ? "Notifying" : "Notify me").font(.vt(12, .semibold)).lineLimit(1)
+                        }
+                        .foregroundColor(.textPrimary)
+                        .padding(.horizontal, 12).frame(height: 42)
+                        .background(Capsule().fill(notified ? Color(hex: 0xF3F0FF) : .white))
+                        .overlay(Capsule().stroke(Color(hex: 0xDCDCE6), lineWidth: 1))
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.vertical, 14)
+            Rectangle().fill(Color(hex: 0xF0F0F5)).frame(height: 1)
+        }
+        .padding(.horizontal, 20)
+    }
+}
+
+private struct StoreProduct {
+    let name: String
+    let tag: String
+    let price: String
+    let img: String
+}
+
+/// The design's catalogue. Ordering isn't open yet, so prices are shown but nothing can be bought.
+private let storeProducts = [
+    StoreProduct(name: "Brass Vastu Pyramid", tag: "Energy balance", price: "₹899", img: "pyramid"),
+    StoreProduct(name: "Vastu Compass", tag: "Direction finder", price: "₹1,299", img: "compass"),
+    StoreProduct(name: "Crystal Tortoise", tag: "Prosperity", price: "₹649", img: "tortoise"),
+    StoreProduct(name: "Copper Sun Wall Decor", tag: "East wall", price: "₹1,799", img: "sun decor"),
+    StoreProduct(name: "Rock Salt Lamp", tag: "Purifies aura", price: "₹999", img: "salt lamp"),
+    StoreProduct(name: "Seven Horses Frame", tag: "Success", price: "₹1,499", img: "frame")
+]
+
+/// "Vastu Store" tab on Home: search, then the product grid, with ordering marked "Coming soon".
+private struct VastuStore: View {
+    let onToast: (String) -> Void
+    @State private var query = ""
+
+    var body: some View {
+        let q = query.trimmingCharacters(in: .whitespaces)
+        let shown = storeProducts.filter { q.isEmpty || ($0.name + " " + $0.tag).localizedCaseInsensitiveContains(q) }
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 10) {
+                Image(systemName: "magnifyingglass").font(.system(size: 15)).foregroundColor(Color(hex: 0x64748B))
+                ZStack(alignment: .leading) {
+                    if query.isEmpty { Text("Search Vastu products").font(.vt(13, .regular)).foregroundColor(Color(hex: 0x64748B)) }
+                    TextField("", text: $query).font(.vt(13, .regular)).foregroundColor(.textPrimary).tint(.vastuPrimary)
+                        .autocorrectionDisabled().submitLabel(.search)
+                }
+                if !query.isEmpty {
+                    Button { query = "" } label: {
+                        Image(systemName: "xmark").font(.system(size: 13, weight: .semibold)).foregroundColor(Color(hex: 0x64748B))
+                    }
+                    .accessibilityLabel("Clear")
+                }
+            }
+            .padding(.horizontal, 14).frame(height: 46)
+            .background(RoundedRectangle(cornerRadius: 14).fill(Color.white))
+            .overlay(RoundedRectangle(cornerRadius: 14).stroke(Color.cardBorder, lineWidth: 1))
+            .padding(.horizontal, 20).padding(.top, 14)
+            HStack(spacing: 4) {
+                Text("Vastu essentials").font(.vt(14, .semibold)).foregroundColor(.textPrimary)
+                Spacer()
+                Image(systemName: "cart").font(.system(size: 13)).foregroundColor(.vastuPrimary)
+                Text("Coming soon").font(.vt(12, .semibold)).foregroundColor(.vastuPrimary)
+            }
+            .padding(.horizontal, 20).padding(.top, 16).padding(.bottom, 12)
+            LazyVGrid(columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)], spacing: 12) {
+                ForEach(shown, id: \.name) { p in
+                    ProductCard(product: p) { onToast("Ordering opens soon — \(p.name) will be available then") }
+                }
+            }
+            .padding(.horizontal, 20)
+            if shown.isEmpty {
+                Text("No products match “\(q)”").font(.vt(12.5, .regular)).foregroundColor(Color(hex: 0x5B6475))
+                    .frame(maxWidth: .infinity).padding(.top, 24)
+            }
+        }
+    }
+}
+
+private struct ProductCard: View {
+    let product: StoreProduct
+    let onAdd: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HatchedPlaceholder(label: product.img).frame(height: 110).clipShape(RoundedRectangle(cornerRadius: 10))
+            VStack(alignment: .leading, spacing: 2) {
+                Text(product.name).font(.vt(12, .semibold)).foregroundColor(.textPrimary).lineLimit(1)
+                Text(product.tag).font(.vt(12, .regular)).foregroundColor(Color(hex: 0x64748B))
+            }
+            HStack {
+                Text(product.price).font(.vt(13, .bold)).foregroundColor(.textPrimary)
+                Spacer()
+                Button(action: onAdd) {
+                    Image(systemName: "plus").font(.system(size: 13, weight: .bold)).foregroundColor(.white)
+                        .frame(width: 30, height: 30).background(Circle().fill(Color(hex: 0x1A202C)))
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Add to cart")
+            }
+        }
+        .padding(10)
         .background(RoundedRectangle(cornerRadius: 16).fill(Color.white))
+        .overlay(RoundedRectangle(cornerRadius: 16).stroke(Color.cardBorder, lineWidth: 1))
     }
 }
 
@@ -639,94 +758,8 @@ func expertStatusColor(_ expert: ExpertProfile, now: Int64) -> Color {
     return .onlineGreen
 }
 
-private struct LiveExpertCard: View {
-    let expert: ExpertProfile
-    let now: Int64
-
-    var body: some View {
-        let router = AppRouter.shared
-        VStack(alignment: .leading, spacing: 0) {
-            Button { router.push(.expertProfile(uid: expert.uid, name: expert.name)) } label: {
-                HStack(alignment: .top, spacing: 14) {
-                    ProfileAvatar(photo: expert.photo, name: expert.name, size: 64, cornerRadius: 16)
-                        .overlay(alignment: .bottomTrailing) {
-                            Circle().fill(expertStatusColor(expert, now: now)).frame(width: 12, height: 12)
-                                .padding(2).background(Circle().fill(Color.white)).offset(x: 2, y: 2)
-                        }
-                    VStack(alignment: .leading, spacing: 0) {
-                        Text(expert.name).font(.vt(17)).foregroundColor(.vastuCharcoal).lineLimit(1)
-                        Text(expert.displaySpecialty).font(.vt(13)).foregroundColor(.vastuPrimary)
-                        if expert.experienceYears > 0 || !expert.city.isEmpty {
-                            HStack(spacing: 8) {
-                                if expert.experienceYears > 0 { InfoPill(icon: "rosette", text: "\(expert.experienceYears) yrs") }
-                                if !expert.city.isEmpty { InfoPill(icon: "mappin.circle.fill", text: expert.city, tint: .danger) }
-                            }
-                            .padding(.top, 8)
-                        }
-                    }
-                    Spacer(minLength: 0)
-                }
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-
-            Rectangle().fill(Color.surfaceLight).frame(height: 1).padding(.vertical, 12)
-
-            HStack(spacing: 0) {
-                Text(expertStatusLabel(expert, now: now)).font(.vt(13)).foregroundColor(expertStatusColor(expert, now: now))
-                Text("  ·  " + (CallPricing.paidCalls ? "₹\(ExpertDisplayExtras.forExpert(expert.uid).pricePerSession)/session"
-                                : "\(expert.consultationsLabel) · Free"))
-                    .font(.vt(12, .medium)).foregroundColor(.textSecondary).lineLimit(1)
-            }
-            // Chat or call. Both work while they're offline (a call rings their phone
-            // through a push); only a call they're already on blocks a new one. A call
-            // starts as audio; either side can turn the camera on.
-            HStack(spacing: 8) {
-                CallChip(icon: "bubble.left.and.bubble.right.fill", label: "Chat") {
-                    router.push(.conversation(otherUid: expert.uid, otherName: expert.name))
-                }
-                CallChip(icon: "phone.fill", label: "Call", enabled: !expert.isBusy(at: now)) {
-                    router.push(.liveCalling(calleeUid: expert.uid, calleeName: expert.name, callType: .audio))
-                }
-            }
-            .padding(.top, 10)
-        }
-        .padding(16)
-        .background(RoundedRectangle(cornerRadius: 20).fill(Color.white))
-    }
-}
-
-/// Every expert's posts (or those matching the search), newest first; tapping an author opens their profile.
-private struct PostsFeed: View {
-    @ObservedObject var viewModel: HomeViewModel
-    let posts: [Post]
-
-    var body: some View {
-        if posts.isEmpty {
-            Spacer()
-            Text(viewModel.posts.isEmpty ? "No posts yet. Tips and updates from Vastu experts will show up here."
-                                         : "No posts match your search.")
-                .font(.vt(14, .medium)).foregroundColor(.textSecondary).multilineTextAlignment(.center).padding(32)
-            Spacer()
-        } else {
-            ScrollView {
-                LazyVStack(spacing: 12) {
-                    ForEach(posts) { post in
-                        PostCard(post: post, liked: viewModel.likedPostIds.contains(post.id),
-                                 onLike: { viewModel.toggleLike(post.id) },
-                                 onOpen: { AppRouter.shared.push(.postDetail(postId: post.id)) },
-                                 onAuthorTap: { AppRouter.shared.push(.expertProfile(uid: post.authorUid, name: post.authorName)) })
-                    }
-                }
-                .padding(.horizontal, 20)
-                .padding(.vertical, 12)
-            }
-        }
-    }
-}
-
 /// "Chat" / "Call" button on an expert card; greyed out when they can't be reached that way.
-private struct CallChip: View {
+struct CallChip: View {
     let icon: String
     let label: String
     var enabled = true
