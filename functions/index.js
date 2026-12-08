@@ -56,9 +56,23 @@ exports.onCallRequestCreated = onDocumentCreated("callRequests/{callId}", async 
     android: {
       priority: "high",
     },
+    // iOS doesn't show data-only pushes, so iPhones get a visible
+    // "Incoming call" alert with sound; tapping it opens the app's
+    // incoming-call screen (the data fields above ride along).
+    // Android ignores this block.
     apns: {
       headers: {
         "apns-priority": "10",
+        "apns-push-type": "alert",
+      },
+      payload: {
+        aps: {
+          alert: {
+            title: `Incoming ${call.callType === "VIDEO" ? "video" : "audio"} call`,
+            body: call.callerName || "Someone",
+          },
+          sound: "default",
+        },
       },
     },
   };
@@ -164,6 +178,8 @@ async function notify(toUid, { type, postId, actor, title, body }) {
       token: fcmToken,
       data: { type: "post_activity", toUid, postId, title, body },
       android: { priority: "high" },
+      // iPhones only show pushes with a visible alert; Android ignores this.
+      apns: { payload: { aps: { alert: { title, body }, sound: "default" } } },
     });
   } catch (e) {
     logger.warn(`Couldn't push ${type} notification to ${toUid}`, e);
@@ -298,16 +314,27 @@ exports.onChatMessageCreated = onDocumentCreated("chats/{chatId}/messages/{messa
         body: message.text ? snippet(message.text, 120) : "📷 Photo",
       },
       android: { priority: "high" },
+      // iPhones only show pushes with a visible alert; Android ignores this.
+      apns: {
+        payload: {
+          aps: {
+            alert: { title: senderName, body: message.text ? snippet(message.text, 120) : "📷 Photo" },
+            sound: "default",
+            "thread-id": chatId,
+          },
+        },
+      },
     });
   } catch (e) {
     logger.warn(`Couldn't push chat message to ${recipient}`, e);
   }
 });
 
-// Wallet top-ups (Google Play) and per-minute billing — see billing.js.
+// Wallet top-ups (Google Play, App Store) and per-minute billing — see billing.js.
 const billing = require("./billing");
 exports.verifyPlayPurchase = billing.verifyPlayPurchase;
 exports.billingTick = billing.billingTick;
+exports.verifyApplePurchase = billing.verifyApplePurchase;
 
 // "Notify me when online" pushes and session ratings — see experts.js.
 const experts = require("./experts");

@@ -58,6 +58,8 @@ exports.onExpertPresence = onDocumentUpdated("experts/{expertUid}", async (event
         token: user.fcmToken,
         data: { type: "expert_online", toUid: doc.id, expertUid, title, body },
         android: { priority: "high" },
+        // iPhones only show pushes with a visible alert; Android ignores this.
+        apns: { payload: { aps: { alert: { title, body }, sound: "default" } } },
       });
     } catch (e) {
       logger.warn(`Couldn't push expert_online to ${doc.id}`, e);

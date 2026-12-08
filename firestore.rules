@@ -8,9 +8,9 @@ service cloud.firestore {
     }
 
     // Wallet balance, free minutes used today and transactions. Only Cloud
-    // Functions (verifyPlayPurchase, billingTick) change them; the user can
-    // only read their own. billingSessions/ and playPurchases/ are
-    // server-only, so no rule opens them.
+    // Functions (verifyPlayPurchase, verifyApplePurchase, billingTick) change
+    // them; the user can only read their own. billingSessions/, playPurchases/
+    // and applePurchases/ are server-only, so no rule opens them.
     match /wallets/{userId} {
       allow read: if request.auth != null && request.auth.uid == userId;
       match /transactions/{txnId} {

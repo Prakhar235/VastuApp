@@ -4,6 +4,9 @@
  * Money only ever changes here, on the server:
  *   - verifyPlayPurchase: a Google Play top-up is checked with the Play
  *     Developer API and credited to wallets/{uid}, once per purchase.
+ *   - verifyApplePurchase: the same for an App Store top-up from the iPhone
+ *     app; Apple's signed transaction is checked against Apple's root
+ *     certificates (apple-certs/) and credited to the same wallet.
  *   - billingTick: the app calls this when a paid session (AI chat, AI call,
  *     expert call) starts and then once a minute. Each call pays for the next
  *     minute: for Anayra, free minutes first (freeSecondsPerDay, reset at
@@ -25,8 +28,20 @@ const logger = require("firebase-functions/logger");
 const { getFirestore, FieldValue } = require("firebase-admin/firestore");
 const { GoogleAuth } = require("google-auth-library");
 const crypto = require("crypto");
+const fs = require("fs");
+const path = require("path");
+const { SignedDataVerifier, Environment } = require("@apple/app-store-server-library");
 
 const PACKAGE_NAME = "com.vastutalks.app";
+/** The iPhone app (ios branch, project.yml). */
+const IOS_BUNDLE_ID = "com.vastucompany.vastutalks";
+/**
+ * The iPhone app's Apple ID: the number under App Store Connect → the app →
+ * App Information → General Information → Apple ID. Needed to accept
+ * real (Production) purchases; until it's filled in only Sandbox/TestFlight
+ * purchases can be credited.
+ */
+const APPLE_APP_ID = 0;
 
 /** Play Console in-app product id -> rupees credited (amount + bonus). Keep in sync with Wallet.kt. */
 const TOP_UPS = {
@@ -44,6 +59,15 @@ const playAuth = new GoogleAuth({ scopes: ["https://www.googleapis.com/auth/andr
 
 /** The id the app attaches to each purchase, so a purchase can only be credited to the account that made it. */
 const accountIdFor = (uid) => crypto.createHash("sha256").update(uid).digest("hex");
+
+/**
+ * The iPhone app's appAccountToken for a uid: the first 16 bytes of
+ * sha256(uid) written as a UUID (AppStoreBilling.accountToken in the app).
+ */
+const appAccountTokenFor = (uid) => {
+  const h = crypto.createHash("sha256").update(uid).digest("hex").slice(0, 32);
+  return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
+};
 
 /** "2026-12-05" in India, where the free minutes reset. */
 const indiaDay = (millis) => new Date(millis + 5.5 * 60 * MINUTE_MS).toISOString().slice(0, 10);
@@ -130,6 +154,97 @@ exports.verifyPlayPurchase = onCall(async (request) => {
     if (consumed.status >= 300) logger.warn("Play consume failed", { status: consumed.status, body: consumed.data });
   }
   return result;
+});
+
+let appleRoots = null;
+const appleVerifiers = {};
+function appleVerifier(environment) {
+  if (!appleRoots) {
+    const dir = path.join(__dirname, "apple-certs");
+    appleRoots = fs.readdirSync(dir).filter((f) => f.endsWith(".cer")).map((f) => fs.readFileSync(path.join(dir, f)));
+  }
+  if (!appleVerifiers[environment]) {
+    appleVerifiers[environment] = new SignedDataVerifier(
+      appleRoots, true, environment, IOS_BUNDLE_ID,
+      environment === Environment.PRODUCTION ? APPLE_APP_ID : undefined,
+    );
+  }
+  return appleVerifiers[environment];
+}
+
+/** The environment a signed transaction claims, read before verifying it (to pick the verifier). */
+function claimedEnvironment(jws) {
+  try {
+    const payload = JSON.parse(Buffer.from(jws.split(".")[1], "base64url").toString("utf8"));
+    return payload.environment === "Sandbox" ? Environment.SANDBOX
+      : payload.environment === "Xcode" ? Environment.XCODE : Environment.PRODUCTION;
+  } catch (e) {
+    return Environment.PRODUCTION;
+  }
+}
+
+/**
+ * verifyApplePurchase({ signedTransaction }) -> { credited, balance }
+ *
+ * signedTransaction is StoreKit 2's JWS for a consumable "wallet_…" purchase.
+ * Safe to call more than once for the same purchase: the transaction id is
+ * recorded in applePurchases/ and only the first call credits.
+ */
+exports.verifyApplePurchase = onCall(async (request) => {
+  const uid = request.auth?.uid;
+  if (!uid) throw new HttpsError("unauthenticated", "Sign in to add money.");
+  const jws = request.data?.signedTransaction;
+  if (typeof jws !== "string" || jws.length < 100 || jws.length > 20000) {
+    throw new HttpsError("invalid-argument", "Missing purchase.");
+  }
+
+  const environment = claimedEnvironment(jws);
+  if (environment === Environment.PRODUCTION && !APPLE_APP_ID) {
+    logger.error("APPLE_APP_ID isn't set in functions/billing.js, so App Store purchases can't be verified yet", { uid });
+    throw new HttpsError("unavailable", "Couldn't confirm the payment with the App Store. It will be retried.");
+  }
+  let tx;
+  try {
+    tx = await appleVerifier(environment).verifyAndDecodeTransaction(jws);
+  } catch (e) {
+    logger.error("Apple transaction didn't verify", { uid, environment, error: String(e?.message || e), status: e?.status });
+    throw new HttpsError("invalid-argument", "This payment couldn't be confirmed.");
+  }
+
+  const credit = TOP_UPS[tx.productId];
+  if (!credit) throw new HttpsError("invalid-argument", "Unknown top-up.");
+  if (tx.revocationDate) throw new HttpsError("failed-precondition", "This payment was refunded.");
+  if (tx.appAccountToken && tx.appAccountToken.toLowerCase() !== appAccountTokenFor(uid)) {
+    throw new HttpsError("permission-denied", "This payment belongs to another account.");
+  }
+
+  const quantity = Math.max(1, Number(tx.quantity) || 1);
+  const amount = credit * quantity;
+  const transactionId = String(tx.transactionId);
+  const walletRef = db().doc(`wallets/${uid}`);
+
+  return db().runTransaction(async (t) => {
+    const purchaseRef = db().doc(`applePurchases/${transactionId}`);
+    const [done, wallet] = await Promise.all([t.get(purchaseRef), t.get(walletRef)]);
+    const balance = wallet.data()?.balance || 0;
+    if (done.exists) return { credited: false, balance };
+
+    t.set(purchaseRef, {
+      uid, productId: tx.productId, quantity, amount,
+      originalTransactionId: String(tx.originalTransactionId || transactionId),
+      test: tx.environment !== "Production",
+      createdAt: FieldValue.serverTimestamp(),
+    });
+    t.set(walletRef, { balance: balance + amount, updatedAt: FieldValue.serverTimestamp() }, { merge: true });
+    t.set(walletRef.collection("transactions").doc(`apple_${transactionId}`), {
+      amount,
+      title: "Added to wallet",
+      method: "App Store",
+      createdAt: FieldValue.serverTimestamp(),
+      updatedAt: FieldValue.serverTimestamp(),
+    });
+    return { credited: true, balance: balance + amount };
+  });
 });
 
 /**
