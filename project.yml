@@ -23,6 +23,7 @@ packages:
 targets:
   VastuTalks:
     type: application
+    scheme: {} # shared scheme, needed by Xcode Cloud
     platform: iOS
     sources:
       - path: VastuTalks
