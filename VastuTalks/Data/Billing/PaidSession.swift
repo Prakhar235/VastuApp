@@ -21,6 +21,8 @@ final class PaidSession: ObservableObject {
     let label: String
     /// Chats pause in the background; calls keep billing.
     let pauseInBackground: Bool
+    /// For expert sessions, "chat" or "video": which of the expert's prices applies.
+    let mode: String
 
     @Published private(set) var ratePerMin: Int
     /// Seconds of free time left, counting down live; 0 once charging.
@@ -35,8 +37,9 @@ final class PaidSession: ObservableObject {
     let sessionId = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
 
     var isFree: Bool { freeLeftSeconds > 0 }
-    /// Under two minutes' worth left while charging: time to warn.
-    var lowBalance: Bool { !isFree && ratePerMin > 0 && Wallet.shared.balance < ratePerMin * 2 }
+    /// Time to warn: as in the design, five minutes' worth or less with an expert
+    /// (also when the balance chip turns red); under two minutes' with Anayra.
+    var lowBalance: Bool { !isFree && ratePerMin > 0 && Wallet.shared.balance <= ratePerMin * (kind == .expert ? 5 : 2) }
 
     private var active = false
     private var inForeground = true
@@ -44,11 +47,12 @@ final class PaidSession: ObservableObject {
     private var countdown: Task<Void, Never>?
     private var bag = Set<AnyCancellable>()
 
-    init(kind: PaidKind, targetId: String, label: String, pauseInBackground: Bool = false) {
+    init(kind: PaidKind, targetId: String, label: String, pauseInBackground: Bool = false, mode: String = "video") {
         self.kind = kind
         self.targetId = targetId
         self.label = label
         self.pauseInBackground = pauseInBackground
+        self.mode = mode
         let wallet = Wallet.shared
         ratePerMin = kind == .agent ? wallet.agentRatePerMin : wallet.expertRatePerMin
         freeLeftSeconds = kind == .agent ? wallet.freeSecondsLeftToday : 0
@@ -114,7 +118,7 @@ final class PaidSession: ObservableObject {
     private func tick() async -> Int? {
         do {
             let result = try await Functions.functions().httpsCallable("billingTick").call([
-                "sessionId": sessionId, "kind": kind.rawValue, "targetId": targetId, "label": label
+                "sessionId": sessionId, "kind": kind.rawValue, "targetId": targetId, "label": label, "mode": mode
             ])
             let d = result.data as? [String: Any] ?? [:]
             func num(_ key: String) -> Int { (d[key] as? NSNumber)?.intValue ?? 0 }

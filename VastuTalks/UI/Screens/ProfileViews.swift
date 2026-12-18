@@ -709,6 +709,8 @@ struct RealExpertProfileView: View {
     // Re-checked every 30 s: "online" depends on how long ago their app checked in.
     @State private var now = millisNow()
     @State private var showPreSession = false
+    /// The sheet is for a chat (Chat Now) rather than a video call.
+    @State private var preSessionChat = false
     @State private var toast: String?
     @ObservedObject private var stats = ExpertStats.shared
     @ObservedObject private var wallet = Wallet.shared
@@ -767,7 +769,7 @@ struct RealExpertProfileView: View {
                                  value: (expert?.experienceYears ?? 0) > 0 ? "\(expert!.experienceYears) yrs" : "—")
                         StatTile(icon: "mappin.and.ellipse", tint: .vastuCoral, label: "Location",
                                  value: (expert?.city).flatMap { $0.isEmpty ? nil : $0 } ?? "—")
-                        StatTile(icon: "sparkles", tint: .vastuSun, label: "Rate", value: "₹\(wallet.expertRatePerMin)/min")
+                        StatTile(icon: "sparkles", tint: .vastuSun, label: "Rate", value: expert.map { "₹\($0.callRate)/min" } ?? "—")
                     }
 
                     VStack(alignment: .leading, spacing: 10) {
@@ -781,15 +783,15 @@ struct RealExpertProfileView: View {
                     .padding(17.5)
                     .modifier(SoftCard(radius: 21))
 
-                    TrustCard(ratePerMin: wallet.expertRatePerMin)
+                    TrustCard(rateLabel: expert?.rateRangeLabel ?? "—")
                 }
                 .padding(17.5)
             }
 
             // Chat works while the expert is offline; the call sheet offers "Notify me" then.
             HStack(spacing: 10.5) {
-                actionButton(icon: "bubble.left", title: "Chat Now", filled: true, enabled: true, action: onChat)
-                actionButton(icon: "video", title: "Video Call", filled: false, enabled: canCall) { showPreSession = true }
+                actionButton(icon: "bubble.left", title: "Chat Now", filled: true, enabled: true) { preSessionChat = true; showPreSession = true }
+                actionButton(icon: "video", title: "Video Call", filled: false, enabled: canCall) { preSessionChat = false; showPreSession = true }
             }
             .padding(17.5)
             .background(Color.white.opacity(0.8))
@@ -801,11 +803,11 @@ struct RealExpertProfileView: View {
         .overlay {
             if showPreSession, let ex = expert {
                 PreSessionSheet(
-                    expert: ex, now: now, video: true,
+                    expert: ex, now: now, video: !preSessionChat,
                     onDismiss: { showPreSession = false },
                     onStart: { share in
                         showPreSession = false
-                        startExpertCall(share: share, start: onCall)
+                        if preSessionChat { onChat() } else { startExpertCall(share: share, start: onCall) }
                     },
                     onSeeOnline: onBack,
                     onToast: { toast = $0 }
@@ -886,7 +888,8 @@ let vastuDisclaimer = "Vastu guidance is traditional and spiritual. It isn’t a
 
 /// The design's card under About: verified badge, rate, refund promise and disclaimer.
 private struct TrustCard: View {
-    let ratePerMin: Int
+    /// "₹30/min", or "₹30–₹40/min" when chat and video are priced differently.
+    let rateLabel: String
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -905,7 +908,7 @@ private struct TrustCard: View {
             HStack {
                 Text("Chat or video call").font(.vt(13.5, .regular)).foregroundColor(.textPrimary)
                 Spacer()
-                Text("₹\(ratePerMin)/min").font(.vt(13.5, .bold)).foregroundColor(.textPrimary)
+                Text(rateLabel).font(.vt(13.5, .bold)).foregroundColor(.textPrimary)
             }
             .padding(.horizontal, 2)
             HStack(alignment: .top, spacing: 8) {

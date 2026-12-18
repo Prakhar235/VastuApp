@@ -33,7 +33,7 @@ final class Wallet: ObservableObject {
     @Published private(set) var agentRatePerMin = 5
     @Published private(set) var expertRatePerMin = 5
     /// The expert's share of each paid minute, in percent.
-    @Published private(set) var expertSharePercent = 70
+    @Published private(set) var expertSharePercent = 75
     @Published private(set) var freeSecondsPerDay = 10 * 60
 
     private var freeDay: String?

@@ -36,6 +36,8 @@ extension Color {
     static let surfaceLight = Color(hex: 0xF7F7FB)
     static let cardWhite = Color.white
     static let inputFill = Color(hex: 0xF6F6F9)
+    /// The design's red " *" on required fields.
+    static let requiredRed = Color(hex: 0xE53E3E)
     static let cardBorder = Color(hex: 0xECECF3)
     static let dividerLine = Color(hex: 0xEFEFF4)
 

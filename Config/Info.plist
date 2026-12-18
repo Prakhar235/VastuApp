@@ -28,6 +28,15 @@
 				<string>app-1-200990430264-ios-330827466b1ab7a3f582cd</string>
 			</array>
 		</dict>
+		<dict>
+			<key>CFBundleURLName</key>
+			<string>com.vastucompany.vastutalks</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<!-- vastutalks://update-application?r=… from a Request info email (hosting/update.html) -->
+				<string>vastutalks</string>
+			</array>
+		</dict>
 	</array>
 	<key>CFBundleVersion</key>
 	<string>$(CURRENT_PROJECT_VERSION)</string>

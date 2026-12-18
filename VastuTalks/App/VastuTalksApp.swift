@@ -13,7 +13,10 @@ struct VastuTalksApp: App {
             RootView()
                 .preferredColorScheme(.light)
                 // The reCAPTCHA check for phone verification returns here (Firebase phone auth URL scheme).
-                .onOpenURL { url in _ = Auth.auth().canHandle(url) }
+                .onOpenURL { url in
+                    if Auth.auth().canHandle(url) { return }
+                    AppRouter.shared.open(url: url)
+                }
         }
     }
 }

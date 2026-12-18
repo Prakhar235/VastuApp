@@ -186,7 +186,8 @@ struct LiveInCallView: View {
     let channelName: String
     let peerName: String
     let callType: CallType
-    let onEndCall: (_ durationSeconds: Int, _ startTimeMillis: Int64) -> Void
+    /// `cost` is what this device paid for the call, in rupees (0 for the expert).
+    let onEndCall: (_ durationSeconds: Int, _ startTimeMillis: Int64, _ cost: Int) -> Void
 
     @ObservedObject private var agora = AgoraCallManager.shared
     @ObservedObject private var wallet = Wallet.shared
@@ -211,7 +212,7 @@ struct LiveInCallView: View {
     private let ticker = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
 
     init(channelName: String, peerName: String, callType: CallType,
-         onEndCall: @escaping (_ durationSeconds: Int, _ startTimeMillis: Int64) -> Void) {
+         onEndCall: @escaping (_ durationSeconds: Int, _ startTimeMillis: Int64, _ cost: Int) -> Void) {
         self.channelName = channelName
         self.peerName = peerName
         self.callType = callType
@@ -387,6 +388,8 @@ struct LiveInCallView: View {
             }
             if disconnected {
                 SessionEndedDialog(call: true, durationSeconds: elapsedSeconds, cost: paid.sessionCost) { endCall() }
+                    // As in the design: back to the experts by itself after 3 s.
+                    .task { try? await Task.sleep(nanoseconds: 3_000_000_000); endCall() }
             }
         }
         .animation(.easeInOut(duration: 0.25), value: showChat)
@@ -431,6 +434,8 @@ struct LiveInCallView: View {
             Task.detached { try? await UserRepository().setInCall(true) }
             let expertUid = self.expertUid
             Task { peerUid = await CallSignalingRepository().latestAcceptedCallerUid(expertUid: expertUid) }
+            // Loaded on the expert's side too, for their own price in the earnings summary.
+            Task { expert = try? await UserRepository().getExpert(expertUid) }
         } else {
             peerUid = expertUid
             let expertUid = self.expertUid
@@ -452,10 +457,10 @@ struct LiveInCallView: View {
             let minutes = (elapsedSeconds + 59) / 60
             SessionSheets.shared.expertSummary = ExpertSummaryRequest(
                 callId: expertCall?.callId ?? "", clientName: peerName, durationSeconds: elapsedSeconds,
-                earnedPaise: Int64(minutes * wallet.expertRatePerMin * wallet.expertSharePercent))
+                earnedPaise: Int64(minutes * (expert?.callRate ?? wallet.expertRatePerMin) * wallet.expertSharePercent))
             ExpertActiveCall.call = nil
         }
-        onEndCall(elapsedSeconds, startTimeMillis)
+        onEndCall(elapsedSeconds, startTimeMillis, paid.sessionCost)
     }
 
     private func toggleVideo() {

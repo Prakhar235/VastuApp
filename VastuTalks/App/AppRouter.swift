@@ -36,6 +36,8 @@ enum Route: Hashable {
     case notifications
     /// Vastu experts write a post for the users' Posts tab.
     case createPost
+    /// An expert updating their application after a Request info email.
+    case updateApplication(requestId: String)
 }
 
 final class AppRouter: ObservableObject {
@@ -47,6 +49,22 @@ final class AppRouter: ObservableObject {
     @Published var incomingCall: IncomingCallPush?
     /// Opened from a chat or like/comment notification before Home was up; shown after Splash.
     var pendingRoute: Route?
+    /// An "Update my application" link opened before Splash finished; shown signed in or not.
+    private var pendingUpdateRequest: String?
+
+    /// vastutalks://update-application?r=<id>, from a Request info email (via hosting/update.html).
+    /// Signed in or not, go to that screen: it signs in itself.
+    func open(url: URL) {
+        guard url.scheme == "vastutalks", url.host == "update-application",
+              let id = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first(where: { $0.name == "r" })?.value,
+              id.range(of: "^[A-Za-z0-9_-]{1,64}$", options: .regularExpression) != nil else { return }
+        if root == .splash { pendingUpdateRequest = id } else { push(.updateApplication(requestId: id)) }
+    }
+
+    /// Leaving Update your application: Home if still signed in (approved experts), else the Partner sign-in.
+    func finishUpdateApplication() {
+        if Auth.auth().currentUser != nil { setRoot(.home) } else { setRoot(.signIn, path: [.expertSignIn]) }
+    }
 
     func setRoot(_ screen: RootScreen, path newPath: [Route] = []) {
         path = newPath
@@ -100,6 +118,11 @@ final class AppRouter: ObservableObject {
             setRoot(.onboarding)
         } else {
             setRoot(.signIn)
+        }
+        if let id = pendingUpdateRequest {
+            pendingUpdateRequest = nil
+            if root == .onboarding { setRoot(.signIn) }
+            push(.updateApplication(requestId: id))
         }
     }
 

@@ -106,7 +106,7 @@ struct PreSessionSheet: View {
 
     var body: some View {
         let online = expert.isPresent(at: now)
-        let perMin = max(wallet.expertRatePerMin, 1)
+        let perMin = max(video ? expert.callRate : expert.chatRate, 1)
         let mins = wallet.balance / perMin
         let low = mins < 10
         DesignSheet(onDismiss: onDismiss) {

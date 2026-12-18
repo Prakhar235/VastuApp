@@ -156,11 +156,18 @@ struct HomeView: View {
     }
 
     var body: some View {
-        if viewModel.role == .vastuExpert {
+        if viewModel.role == .vastuExpert, let me = viewModel.myExpertProfile, me.pendingReview {
+            // Not approved yet: no Partner app (and hidden from users) until the team reviews them.
+            let at = me.createdAtMillis > 0 ? me.createdAtMillis : millisNow()
+            ExpertUnderReview(submittedAt: at) { router.signOut() }
+                .onAppear { PendingApplication.save(uid: me.uid, atMillis: at, name: me.name) }
+        } else if viewModel.role == .vastuExpert {
             // Experts get the Partner app (design: "Expert App").
             ExpertAppView(viewModel: viewModel)
                 .ignoresSafeArea(edges: .top)
                 .onAppear { viewModel.start() }
+                // Approved: this phone no longer has an application waiting.
+                .onChange(of: viewModel.myExpertProfile?.uid) { uid in if let uid = uid { PendingApplication.clear(uid: uid) } }
         } else {
             userHome
         }
@@ -339,6 +346,8 @@ private struct NormalUserHome: View {
     @State private var category = homeCategories[0]
     @State private var toast: String?
     @State private var preSessionFor: ExpertProfile?
+    /// The sheet is for a chat rather than a video call.
+    @State private var preSessionChat = false
 
     var body: some View {
         let now = viewModel.nowMillis
@@ -399,7 +408,8 @@ private struct NormalUserHome: View {
                         } else {
                             ForEach(shown) { expert in
                                 ExpertRow(expert: expert, now: now,
-                                          onCall: { preSessionFor = expert },
+                                          onCall: { preSessionChat = false; preSessionFor = expert },
+                                          onChat: { preSessionChat = true; preSessionFor = expert },
                                           onToast: { toast = $0 })
                             }
                         }
@@ -438,12 +448,16 @@ private struct NormalUserHome: View {
         .overlay {
             if let expert = preSessionFor {
                 PreSessionSheet(
-                    expert: expert, now: viewModel.nowMillis, video: true,
+                    expert: expert, now: viewModel.nowMillis, video: !preSessionChat,
                     onDismiss: { preSessionFor = nil },
                     onStart: { share in
                         preSessionFor = nil
-                        startExpertCall(share: share) {
-                            AppRouter.shared.push(.liveCalling(calleeUid: expert.uid, calleeName: expert.name, callType: .video))
+                        if preSessionChat {
+                            AppRouter.shared.push(.conversation(otherUid: expert.uid, otherName: expert.name))
+                        } else {
+                            startExpertCall(share: share) {
+                                AppRouter.shared.push(.liveCalling(calleeUid: expert.uid, calleeName: expert.name, callType: .video))
+                            }
                         }
                     },
                     onSeeOnline: { tabIndex = HomeTab.experts.rawValue },
@@ -562,6 +576,7 @@ private struct ExpertRow: View {
     let expert: ExpertProfile
     let now: Int64
     let onCall: () -> Void
+    let onChat: () -> Void
     let onToast: (String) -> Void
     @ObservedObject private var notify = NotifyWhenOnline.shared
     @ObservedObject private var wallet = Wallet.shared
@@ -599,7 +614,7 @@ private struct ExpertRow: View {
                                 Image(systemName: "star.fill").font(.system(size: 10)).foregroundColor(.starGold)
                                 Text(" \(extras.ratingLabel)").font(.vt(12, .semibold)).foregroundColor(.textPrimary)
                                 Text("  ·  ").font(.vt(12, .regular)).foregroundColor(Color(hex: 0x5B6475))
-                                Text("₹\(wallet.expertRatePerMin)/min").font(.vt(12, .semibold)).foregroundColor(.textPrimary)
+                                Text("₹\(expert.callRate)/min").font(.vt(12, .semibold)).foregroundColor(.textPrimary)
                             }
                             .padding(.top, 4)
                         }
@@ -619,7 +634,7 @@ private struct ExpertRow: View {
                         .buttonStyle(.plain)
                         .disabled(busy)
                         .accessibilityLabel("Video call \(expert.name)")
-                        Button { router.push(.conversation(otherUid: expert.uid, otherName: expert.name)) } label: {
+                        Button(action: onChat) {
                             Image(systemName: "bubble.left").font(.system(size: 15)).foregroundColor(.white)
                                 .frame(width: 42, height: 42)
                                 .background(Circle().fill(Color.vastuPrimary))
@@ -815,5 +830,26 @@ struct MultilineField: View {
                 .onChange(of: text) { if $0.count > maxLength { text = String($0.prefix(maxLength)) } }
         }
         .background(RoundedRectangle(cornerRadius: 16).fill(Color.inputFill))
+    }
+}
+
+/// Shown to an expert who signed in before their application was approved.
+private struct ExpertUnderReview: View {
+    let submittedAt: Int64
+    let onSignOut: () -> Void
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Text("Application under review").font(.vt(19, .bold)).foregroundColor(.textPrimary)
+            Text("Thanks for applying. Our team is reviewing your expert profile and will get back to you within 24 working hours. Clients will see your profile once it's approved.")
+                .font(.vt(13, .regular)).foregroundColor(Color(hex: 0x5B6475)).multilineTextAlignment(.center).lineSpacing(5)
+                .padding(.top, 10)
+            ApplicationUnderReviewCard(submittedAt: submittedAt).padding(.top, 20)
+            Button("Sign out", action: onSignOut).font(.vt(13, .semibold)).foregroundColor(.vastuPrimary)
+                .padding(.horizontal, 16).padding(.vertical, 10).padding(.top, 12)
+        }
+        .padding(28)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Color.white.ignoresSafeArea())
     }
 }

@@ -81,10 +81,65 @@ final class AuthRepository {
         } catch {
             throw Self.friendlyPhone(error)
         }
-        if requireNew, !(user.email ?? "").isEmpty {
+        // An email but no profile is a sign-up left half-way (email added, never
+        // submitted): let them carry on with it.
+        if requireNew, !(user.email ?? "").isEmpty, await hasProfile(user.uid) {
             try? Auth.auth().signOut()
             throw AppError("This mobile number is already registered. Sign in instead.")
         }
+        return user
+    }
+
+    private func hasProfile(_ uid: String) async -> Bool {
+        do { return try await Firestore.firestore().collection("users").document(uid).getDocument().exists } catch { return true }
+    }
+
+    /// Sign-up's inline email check, on the phone-verified account that's signed
+    /// in: adds `email` + `password` to it and emails a verification link. If an
+    /// email was added before, a different one gets a link that switches the
+    /// account over to it once opened. True if `email` is already verified.
+    func startEmailVerification(email: String, password: String, displayName: String) async throws -> Bool {
+        guard let user = Auth.auth().currentUser else { throw AppError("Verify your mobile number first.") }
+        let wanted = email.trimmingCharacters(in: .whitespaces)
+        do {
+            if (user.email ?? "").caseInsensitiveCompare(wanted) == .orderedSame {
+                try? await user.reload()
+                if Auth.auth().currentUser?.isEmailVerified == true { return true }
+                try await user.sendEmailVerification()
+            } else if (user.email ?? "").isEmpty {
+                let linked = try await linkEmail(email: wanted, password: password, displayName: displayName)
+                if linked.isEmailVerified { return true }
+            } else {
+                try await user.sendEmailVerification(beforeUpdatingEmail: wanted)
+            }
+            return false
+        } catch {
+            if (error as NSError).code == AuthErrorCode.tooManyRequests.rawValue {
+                throw AppError("Too many emails sent. Wait a few minutes and try again.")
+            }
+            throw Self.friendly(error)
+        }
+    }
+
+    /// Re-fetches the account; true once the link for `email` has been opened.
+    func isEmailVerified(_ email: String) async -> Bool {
+        guard let user = Auth.auth().currentUser else { return false }
+        try? await user.reload()
+        guard let now = Auth.auth().currentUser else { return false }
+        return now.isEmailVerified && (now.email ?? "").caseInsensitiveCompare(email.trimmingCharacters(in: .whitespaces)) == .orderedSame
+    }
+
+    /// Sets the sign-in password and name on the account made during sign-up.
+    func finishSignUp(password: String, displayName: String) async throws -> FirebaseAuth.User {
+        guard let user = Auth.auth().currentUser else { throw AppError("Verify your mobile number first.") }
+        do {
+            try await user.updatePassword(to: password)
+        } catch {
+            throw Self.friendly(error)
+        }
+        let change = user.createProfileChangeRequest()
+        change.displayName = displayName.trimmingCharacters(in: .whitespaces)
+        try? await change.commitChanges()
         return user
     }
 
@@ -183,8 +238,10 @@ final class UserRepository {
         ]
         try await db.collection("users").document(uid).setData(profile)
         if role == .vastuExpert {
-            let entry = ExpertProfile(uid: uid, name: name, email: email, photo: photo, details: expert,
-                                      isOnline: true, createdAtMillis: millisNow())
+            var entry = ExpertProfile(uid: uid, name: name, email: email, photo: photo, details: expert,
+                                      isOnline: false, createdAtMillis: millisNow())
+            // Hidden from users until the team approves the application (firestore.rules require it).
+            entry.pendingReview = true
             try await db.collection("experts").document(uid).setData(entry.dictionary)
         }
     }
@@ -233,6 +290,17 @@ final class UserRepository {
         if try await expertDoc.getDocument().exists {
             try await expertDoc.updateData(["photo": photo])
         }
+    }
+
+    /// Expert changes what clients pay per minute, from the Partner app's Services & rates.
+    func updateExpertRates(chatRatePerMin: Int, videoRatePerMin: Int) async throws {
+        try await db.collection("experts").document(try myUid())
+            .updateData(["chatRatePerMin": chatRatePerMin, "videoRatePerMin": videoRatePerMin])
+    }
+
+    /// The Expert ID the team gave on approval (experts/{uid}.expertId); blank until then.
+    func expertId(_ uid: String) async -> String {
+        (try? await db.collection("experts").document(uid).getDocument().data()?["expertId"] as? String) ?? ""
     }
 
     /// Expert edits their city, experience and About from their Home.
@@ -295,7 +363,8 @@ final class UserRepository {
             if let error = error {
                 onChange(.failure(error))
             } else {
-                onChange(.success(snapshot?.documents.map { ExpertProfile(data: $0.data()) } ?? []))
+                // Experts still waiting for approval, or suspended by the team, aren't shown to users.
+                onChange(.success(snapshot?.documents.map { ExpertProfile(data: $0.data()) }.filter { !$0.pendingReview && !$0.suspended } ?? []))
             }
         }
     }

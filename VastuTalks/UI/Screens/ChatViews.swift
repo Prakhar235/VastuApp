@@ -120,7 +120,7 @@ final class ConversationViewModel: ObservableObject {
 
     private let chats = ChatRepository()
     private let users = UserRepository()
-    private var me: UserProfile?
+    @Published private(set) var me: UserProfile?
     private var registrations: [ListenerRegistration] = []
     private var started = false
 
@@ -135,6 +135,9 @@ final class ConversationViewModel: ObservableObject {
         if let photo = otherExpert?.photo, !photo.isEmpty { return photo }
         return chatPhoto
     }
+
+    /// A client chatting with an expert pays the expert's chat fee; experts never pay.
+    var billable: Bool { otherExpert != nil && me.map { $0.role != UserRole.vastuExpert.rawValue } == true }
 
     func start() {
         guard !started else { return }
@@ -210,9 +213,30 @@ struct ConversationView: View {
     @State private var source: MediaSource?
     @State private var toast: String?
 
+    // --- Paying for the chat ---
+    // As in the design, a chat with an expert is a session: the expert's chat fee
+    // is charged per minute from the moment it opens until the client leaves
+    // (paused while the app is in the background). An expert who was offline when
+    // it opened (a chat reopened from Messages) isn't there to answer, so that
+    // visit isn't charged.
+    @StateObject private var paid: PaidSession
+    /// Whether the expert was online when the chat opened; nil until they've loaded.
+    @State private var expertThere: Bool?
+    @State private var left = false
+    /// Seconds the conversation has been live (billed), for the timer and the summary.
+    @State private var liveSeconds = 0
+    @State private var addMoneyOpen = false
+    @State private var lowDismissed = false
+    private let ticker = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
+
+    /// Opened from inside a call (no call button): the call is already being billed.
+    private var live: Bool { vm.billable && showCallButton && expertThere == true && !left }
+
     init(otherUid: String, otherName: String, onBack: @escaping () -> Void,
          onCall: @escaping (String, String) -> Void, showCallButton: Bool = true) {
         _vm = StateObject(wrappedValue: ConversationViewModel(otherUid: otherUid, otherName: otherName))
+        _paid = StateObject(wrappedValue: PaidSession(kind: .expert, targetId: otherUid, label: "Chat with \(otherName)",
+                                                      pauseInBackground: true, mode: "chat"))
         self.onBack = onBack
         self.onCall = onCall
         self.showCallButton = showCallButton
@@ -224,11 +248,50 @@ struct ConversationView: View {
         return f
     }()
 
+    /// Leaving ends the session; with paid time in it, the client is asked to rate it (the design's finishSession).
+    private func finish() {
+        if !left {
+            if live && paid.minutes >= 1 {
+                SessionSheets.shared.rating = RatingRequest(sessionId: paid.sessionId, expertName: vm.otherName, video: false,
+                                                            durationSeconds: liveSeconds, cost: paid.sessionCost, callId: "")
+            }
+            left = true
+            paid.stop()
+        }
+        onBack()
+    }
+
     var body: some View {
+        ZStack(alignment: .top) {
+            chat
+            if live && paid.lowBalance && !lowDismissed && !paid.outOfBalance {
+                LowBalanceBanner(text: "Your balance is running low. Add credits to continue this session.",
+                                 onAddCredits: { addMoneyOpen = true }, onDismiss: { lowDismissed = true })
+                    .padding(.top, 118)
+            }
+            if addMoneyOpen { AddMoneySheet(onDismiss: { addMoneyOpen = false; lowDismissed = true }) }
+            // Out of money: the design's "Session Disconnected" card, then back after 3 s.
+            if live && paid.outOfBalance {
+                SessionEndedDialog(call: false, durationSeconds: liveSeconds, cost: paid.sessionCost) { finish() }
+                    .task { try? await Task.sleep(nanoseconds: 3_000_000_000); finish() }
+            }
+        }
+        .onChange(of: vm.otherExpert) { expert in
+            if expertThere == nil, let expert = expert { expertThere = expert.isPresent(at: millisNow()) }
+        }
+        .onChange(of: live) { paid.setActive($0) }
+        .onReceive(ticker) { _ in if live && !paid.outOfBalance { liveSeconds += 1 } }
+        .onDisappear { paid.stop() }
+    }
+
+    private var chat: some View {
         VStack(spacing: 0) {
             header
-            // Session bar for a chat with an expert: time in this chat, cost (free for now) and the wallet.
-            if vm.otherExpert != nil { SessionBar() }
+            // Session bar for a chat with an expert: time in this chat, what it has cost and the wallet balance.
+            if vm.otherExpert != nil {
+                SessionBar(elapsed: liveSeconds, cost: live ? paid.sessionCost : 0,
+                           low: live && (paid.lowBalance || paid.outOfBalance))
+            }
 
             ScrollViewReader { proxy in
                 ScrollView {
@@ -253,7 +316,7 @@ struct ConversationView: View {
                 }
             }
 
-            composer
+            if !(live && paid.outOfBalance) { composer }
         }
         .background(SoftWashBackground().ignoresSafeArea())
         .toast($toast)
@@ -272,7 +335,7 @@ struct ConversationView: View {
 
     private var header: some View {
         HStack(spacing: 0) {
-            Button(action: onBack) {
+            Button(action: finish) {
                 Image(systemName: "chevron.left").font(.system(size: 18, weight: .semibold))
                     .foregroundColor(.textPrimary).frame(width: 40, height: 40)
             }
@@ -368,10 +431,11 @@ struct ConversationView: View {
 /// The design's chat strip under the header when talking to an expert:
 /// time in this chat, what it costs (expert chats are free for now) and the wallet.
 private struct SessionBar: View {
+    let elapsed: Int
+    let cost: Int
+    /// Red balance chip when it's running low, as in the design.
+    let low: Bool
     @ObservedObject private var wallet = Wallet.shared
-    @State private var started = Date()
-    @State private var elapsed = 0
-    private let ticker = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
 
     var body: some View {
         HStack(spacing: 10.5) {
@@ -381,23 +445,22 @@ private struct SessionBar: View {
             }
             chip {
                 Text("Cost: ").font(.vt(10.5, .regular)).foregroundColor(.white.opacity(0.8))
-                Text("Free").font(.vt(12.25, .bold)).foregroundColor(.white)
+                Text("₹\(cost)").font(.vt(12.25, .bold)).foregroundColor(.white)
             }
             Spacer(minLength: 0)
-            chip {
+            chip(low ? Color(hex: 0xEF4444).opacity(0.8) : Color.white.opacity(0.2)) {
                 Image(systemName: "wallet.pass").font(.system(size: 13)).foregroundColor(.white)
                 Text(" " + wallet.balanceText).font(.vt(12.25, .bold)).foregroundColor(.white)
             }
         }
         .padding(.horizontal, 17.5).padding(.vertical, 10.5)
         .background(LinearGradient(colors: [Color(hex: 0x6C5CE7), Color(hex: 0x9333EA), Color(hex: 0x4F46E5)], startPoint: .leading, endPoint: .trailing))
-        .onReceive(ticker) { _ in elapsed = Int(Date().timeIntervalSince(started)) }
     }
 
-    private func chip<C: View>(@ViewBuilder _ content: () -> C) -> some View {
+    private func chip<C: View>(_ background: Color = Color.white.opacity(0.2), @ViewBuilder _ content: () -> C) -> some View {
         HStack(spacing: 0, content: content)
             .padding(.horizontal, 12).padding(.vertical, 7)
-            .background(RoundedRectangle(cornerRadius: 18).fill(Color.white.opacity(0.2)))
+            .background(RoundedRectangle(cornerRadius: 18).fill(background))
     }
 }
 

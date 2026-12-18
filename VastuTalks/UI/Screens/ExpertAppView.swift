@@ -50,7 +50,7 @@ struct ExpertAppView: View {
         }
         .overlay {
             if let call = viewModel.incomingCall {
-                RequestSheet(call: call).id(call.callId)
+                RequestSheet(call: call, ratePerMin: viewModel.myExpertProfile?.callRate ?? Wallet.shared.expertRatePerMin).id(call.callId)
             }
         }
         .sheet(isPresented: $editing) {
@@ -598,6 +598,9 @@ private struct ExpertProfileTab: View {
     @ObservedObject private var stats = ExpertStats.shared
     let onEdit: () -> Void
     @State private var hoursOpen = false
+    @State private var ratesOpen = false
+    /// The Expert ID the team gave on approval (admin console → experts/{uid}.expertId).
+    @State private var expertId = ""
 
     var body: some View {
         let me = viewModel.myExpertProfile
@@ -620,13 +623,14 @@ private struct ExpertProfileTab: View {
             }
             .padding(18)
             .background(RoundedRectangle(cornerRadius: 22).fill(Color.white).shadow(color: cardShadow, radius: 10, y: 4))
-            Text(viewModel.pendingPhoto != nil ? "Saving your photo…" : viewModel.photoError ?? "Expert ID VT-\(String((me?.uid ?? "").prefix(6)).uppercased())")
+            Text(viewModel.pendingPhoto != nil ? "Saving your photo…" : viewModel.photoError ?? (expertId.isEmpty ? "Expert ID not assigned yet" : "Expert ID \(expertId)"))
                 .font(.vt(11.5, .regular)).foregroundColor(viewModel.photoError != nil ? .danger : slate)
+                .task(id: me?.uid) { if let uid = me?.uid { expertId = await UserRepository().expertId(uid) } }
 
             SectionHeader(title: "Services & rates").padding(.top, 6)
             WhiteCard(horizontal: 16, vertical: 4) {
-                ServiceRow(icon: "bubble.left", label: "Chat consultations", divider: false)
-                ServiceRow(icon: "video", label: "Video & audio consultations", divider: true)
+                ServiceRow(icon: "bubble.left", label: "Chat consultations", rate: me.map { "₹\($0.chatRate)/min" } ?? "—", divider: false) { ratesOpen = true }
+                ServiceRow(icon: "video", label: "Video consultations", rate: me.map { "₹\($0.callRate)/min" } ?? "—", divider: true) { ratesOpen = true }
             }
 
             SectionHeader(title: "About you", action: "Edit", onAction: onEdit).padding(.top, 6)
@@ -659,6 +663,9 @@ private struct ExpertProfileTab: View {
         .sheet(isPresented: $hoursOpen) {
             if let me = me { WorkingHoursSheet(me: me) }
         }
+        .sheet(isPresented: $ratesOpen) {
+            if let me = me { RatesSheet(me: me) }
+        }
     }
 
     private func hoursLabel(_ me: ExpertProfile?) -> String? {
@@ -676,21 +683,101 @@ private struct ExpertProfileTab: View {
 private struct ServiceRow: View {
     let icon: String
     let label: String
+    let rate: String
     let divider: Bool
+    let action: () -> Void
     var body: some View {
         VStack(spacing: 0) {
             if divider { Rectangle().fill(hairline).frame(height: 1) }
+            Button(action: action) {
             HStack(spacing: 12) {
                 Image(systemName: icon).font(.system(size: 16)).foregroundColor(.vastuPrimary)
                     .frame(width: 36, height: 36).background(RoundedRectangle(cornerRadius: 11).fill(Color(hex: 0xEEEAFE)))
                 VStack(alignment: .leading, spacing: 1) {
                     Text(label).font(.vt(13, .semibold)).foregroundColor(.textPrimary)
-                    Text("Billed per minute from the client’s wallet").font(.vt(11, .regular)).foregroundColor(slate)
+                    Text(rate).font(.vt(11, .regular)).foregroundColor(slate)
                 }
                 Spacer(minLength: 0)
                 Pill(text: "Active", bg: Color(hex: 0xECFDF5), fg: Color(hex: 0x15803D))
             }
             .padding(.vertical, 13)
+            .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityHint("Change your price")
+        }
+    }
+}
+
+/// The expert's prices per minute for chats and video calls (Services & rates).
+private struct RatesSheet: View {
+    let me: ExpertProfile
+    @Environment(\.dismiss) private var dismiss
+    @ObservedObject private var wallet = Wallet.shared
+    @State private var chat = ""
+    @State private var video = ""
+    @State private var saving = false
+    @State private var error: String?
+    @State private var loaded = false
+
+    private func valid(_ v: String) -> Bool { (ExpertProfile.minRate...ExpertProfile.maxRate).contains(Int(v) ?? 0) }
+
+    var body: some View {
+        let share = min(max(wallet.expertSharePercent, 0), 100)
+        NavigationStack {
+            Form {
+                Section {
+                    field("Chat", $chat, share: share)
+                    field("Video call", $video, share: share)
+                } footer: {
+                    Text("What clients pay per minute. A \(100 - share)% platform fee is deducted from your earnings.")
+                }
+                if let error = error { Text(error).foregroundColor(.danger) }
+            }
+            .navigationTitle("Services & rates")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(saving ? "Saving…" : "Save") {
+                        saving = true
+                        Task {
+                            do {
+                                try await UserRepository().updateExpertRates(chatRatePerMin: Int(chat) ?? 0, videoRatePerMin: Int(video) ?? 0)
+                                dismiss()
+                            } catch {
+                                self.error = "Couldn’t save. Try again."
+                            }
+                            saving = false
+                        }
+                    }
+                    .disabled(saving || !valid(chat) || !valid(video))
+                }
+            }
+        }
+        .onAppear {
+            guard !loaded else { return }
+            loaded = true
+            chat = String(me.chatRate)
+            video = String(me.callRate)
+        }
+    }
+
+    private func field(_ label: String, _ value: Binding<String>, share: Int) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Text(label)
+                Spacer()
+                Text("₹")
+                TextField("0", text: Binding(get: { value.wrappedValue }, set: { v in
+                    value.wrappedValue = String(v.filter(\.isNumber).drop(while: { $0 == "0" }).prefix(5))
+                }))
+                .keyboardType(.numberPad).multilineTextAlignment(.trailing).frame(maxWidth: 90)
+                .accessibilityLabel("\(label) price in rupees per minute")
+                Text("/min").foregroundColor(.secondary)
+            }
+            Text(valid(value.wrappedValue) ? "You earn \(rupees(paise: Int64((Int(value.wrappedValue) ?? 0) * share)))/min" : "Enter your price per minute")
+                .font(.footnote).foregroundColor(valid(value.wrappedValue) ? Color(hex: 0x15803D) : .danger)
         }
     }
 }
@@ -785,6 +872,8 @@ private struct WorkingHoursSheet: View {
 /// Accepting joins the Agora channel and opens the call once connected.
 private struct RequestSheet: View {
     let call: CallRequest
+    /// What this expert charges per minute for the call.
+    let ratePerMin: Int
 
     @ObservedObject private var agora = AgoraCallManager.shared
     @ObservedObject private var wallet = Wallet.shared
@@ -812,7 +901,7 @@ private struct RequestSheet: View {
                     .background(Capsule().fill(Color(hex: 0xECFDF5)))
                     Spacer()
                     CountdownRing(left: left)
-                    Text("Expires").font(.vt(11.5, .regular)).foregroundColor(slate)
+                    Text("Auto-declines").font(.vt(11.5, .regular)).foregroundColor(slate)
                 }
                 HStack(spacing: 14) {
                     let tint = tintFor(call.callerName)
@@ -825,7 +914,7 @@ private struct RequestSheet: View {
                 }
                 HStack(spacing: 6) {
                     chip(isVideo ? "Video call" : "Audio call", dark: false)
-                    chip("You earn " + rupees(paise: Int64(wallet.expertRatePerMin * wallet.expertSharePercent)) + "/min", dark: true)
+                    chip("You earn " + rupees(paise: Int64(ratePerMin * wallet.expertSharePercent)) + "/min", dark: true)
                     if !call.sharedReport.isEmpty { chip("Anayra report shared", dark: false) }
                     Spacer(minLength: 0)
                 }

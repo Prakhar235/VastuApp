@@ -122,6 +122,9 @@ struct ExpertDetails {
     let experienceYears: Int
     let city: String
     let bio: String
+    /// Rupees per minute clients pay for a chat / a video call.
+    var chatRatePerMin = 0
+    var videoRatePerMin = 0
 }
 
 /// Stored at experts/{uid} — created only for accounts that signed up
@@ -156,8 +159,43 @@ struct ExpertProfile: Identifiable, Equatable {
     /// Daily hours they usually take sessions, "HH:mm" (India time), set in the Partner app; blank if not set.
     var availableFrom = ""
     var availableTo = ""
+    /// What clients pay this expert per minute, in rupees, set at sign-up and in
+    /// the Partner app (0 = not set: the default rate from config/billing). The
+    /// server bills calls at videoRatePerMin and chats at chatRatePerMin (billingTick).
+    var chatRatePerMin = 0
+    var videoRatePerMin = 0
+    /// True from sign-up until the team approves the expert in the admin console.
+    /// While true they're hidden from users and the Partner app shows "under review".
+    /// Experts from before this field have it missing, which reads as approved.
+    var pendingReview = false
+    /// Set by the team in the admin console: hidden from users while true. Only admins can change it.
+    var suspended = false
 
     var id: String { uid }
+
+    /// The prices an expert can set, rupees per minute (same bounds as functions/billing.js).
+    static let minRate = 1
+    /// The design: "Set any amount; there is no minimum or maximum." Only a sanity bound (5-digit field).
+    static let maxRate = 99_999
+    /// How several specialties are stored in the single `specialty` field.
+    static func joinSpecialties(_ list: [String]) -> String { list.joined(separator: ", ") }
+    /// An expert's own price if set, else the default rate.
+    static func effectiveRate(_ own: Int) -> Int {
+        own > 0 ? min(max(own, minRate), maxRate) : Wallet.shared.expertRatePerMin
+    }
+    /// Rupees per minute for a video call with this expert.
+    var callRate: Int { Self.effectiveRate(videoRatePerMin) }
+    /// Rupees per minute for a chat with this expert.
+    var chatRate: Int { Self.effectiveRate(chatRatePerMin) }
+    /// "₹30/min", or "₹30–₹40/min" when chat and video are priced differently.
+    var rateRangeLabel: String {
+        let lo = min(chatRate, callRate), hi = max(chatRate, callRate)
+        return lo == hi ? "₹\(lo)/min" : "₹\(lo)–₹\(hi)/min"
+    }
+    /// Every specialty the expert picked (stored comma-joined in `specialty`).
+    var specialties: [String] {
+        specialty.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+    }
 
     static let maxCallMillis: Int64 = 2 * 60 * 60 * 1000
     /// How often an expert's app checks in.
@@ -175,6 +213,8 @@ struct ExpertProfile: Identifiable, Equatable {
         experienceYears = details?.experienceYears ?? 0
         city = details?.city ?? ""
         bio = details?.bio ?? ""
+        chatRatePerMin = details?.chatRatePerMin ?? 0
+        videoRatePerMin = details?.videoRatePerMin ?? 0
         self.isOnline = isOnline
         self.createdAtMillis = createdAtMillis
     }
@@ -197,6 +237,10 @@ struct ExpertProfile: Identifiable, Equatable {
         inCallSinceMillis = int64(data["inCallSinceMillis"])
         availableFrom = data["availableFrom"] as? String ?? ""
         availableTo = data["availableTo"] as? String ?? ""
+        chatRatePerMin = Int(int64(data["chatRatePerMin"]))
+        videoRatePerMin = Int(int64(data["videoRatePerMin"]))
+        pendingReview = data["pendingReview"] as? Bool ?? false
+        suspended = data["suspended"] as? Bool ?? false
     }
 
     var dictionary: [String: Any] {
@@ -206,7 +250,10 @@ struct ExpertProfile: Identifiable, Equatable {
             "online": isOnline, "lastSeenMillis": lastSeenMillis,
             "createdAtMillis": createdAtMillis, "consultationsCompleted": consultationsCompleted,
             "inCall": inCall, "inCallSinceMillis": inCallSinceMillis,
-            "availableFrom": availableFrom, "availableTo": availableTo
+            "availableFrom": availableFrom, "availableTo": availableTo,
+            "chatRatePerMin": chatRatePerMin, "videoRatePerMin": videoRatePerMin,
+            // Never "expertId": only the admin console sets that (firestore.rules).
+            "pendingReview": pendingReview, "suspended": suspended
         ]
     }
 
@@ -238,7 +285,7 @@ struct ExpertProfile: Identifiable, Equatable {
     /// On a call at `now` (ignoring a stale flag more than maxCallMillis old).
     func isBusy(at now: Int64) -> Bool { inCall && now - inCallSinceMillis < Self.maxCallMillis }
 
-    var displaySpecialty: String { specialty.isEmpty ? "Vastu Expert" : specialty }
+    var displaySpecialty: String { specialties.isEmpty ? "Vastu Expert" : specialties.joined(separator: " · ") }
 
     var displayBio: String { bio.isEmpty ? "\(name) hasn't added an introduction yet." : bio }
 
@@ -306,9 +353,9 @@ struct CallHistoryEntry: Identifiable {
     }
 }
 
-/// Old per-session prices stay hidden (as on Android); paid minutes go through Wallet / PaidSession.
+/// Calls and chats with experts are paid from the wallet at the expert's own fees.
 enum CallPricing {
-    static let paidCalls = false
+    static let paidCalls = true
 }
 
 /// Rating and reviews shown for an expert, from expertStats/{uid}, which only

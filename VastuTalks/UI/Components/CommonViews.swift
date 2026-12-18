@@ -36,6 +36,10 @@ struct VastuTextField: View {
     /// Above 1, the field grows to fit (for longer text like a bio).
     var minLines = 1
     var trailingPadding: CGFloat = 0
+    /// Adds the design's red " *" after the placeholder.
+    var required = false
+    /// Small grey text at the end of the field, e.g. "yrs".
+    var suffix: String? = nil
 
     @State private var isRevealed = false
     @FocusState private var isFocused: Bool
@@ -51,7 +55,10 @@ struct VastuTextField: View {
             }
             ZStack(alignment: .topLeading) {
                 if text.isEmpty {
-                    Text(placeholder).font(.vt(14, .regular)).foregroundColor(.textHint)
+                    (Text(placeholder).foregroundColor(.textHint)
+                        + Text(required ? " *" : "").font(.vt(14, .semibold)).foregroundColor(.requiredRed))
+                        .font(.vt(14, .regular))
+                        .lineLimit(minLines > 1 ? minLines + 1 : 1)
                 }
                 Group {
                     if minLines > 1 {
@@ -70,6 +77,9 @@ struct VastuTextField: View {
                 .textInputAutocapitalization(keyboard == .emailAddress || isPassword ? .never : (minLines > 1 ? .sentences : .words))
                 .autocorrectionDisabled(keyboard == .emailAddress || isPassword)
                 .focused($isFocused)
+            }
+            if let suffix = suffix {
+                Text(suffix).font(.vt(12, .regular)).foregroundColor(Color(hex: 0x5B6475))
             }
             if isPassword {
                 Button { isRevealed.toggle() } label: {

@@ -60,6 +60,10 @@ struct RootView: View {
             )
         case .forgotPassword:
             ForgotPasswordView(onBack: { router.pop() })
+        case .updateApplication(let requestId):
+            UpdateApplicationView(requestId: requestId,
+                                  onForgotPassword: { router.push(.forgotPassword) },
+                                  onDone: { router.finishUpdateApplication() })
         case .profile:
             ProfileView(onBack: { router.pop() }, onSignOut: { router.signOut() },
                         onOpenNotifications: { router.push(.notifications) })
@@ -84,9 +88,9 @@ struct RootView: View {
                 )
             }
         case .liveInCall(let channelName, let peerName, let callType):
-            LiveInCallView(channelName: channelName, peerName: peerName, callType: callType) { duration, startMillis in
+            LiveInCallView(channelName: channelName, peerName: peerName, callType: callType) { duration, startMillis, cost in
                 CallLog.record(channelName: channelName, peerName: peerName, callType: callType,
-                               durationSeconds: duration, startTimeMillis: startMillis)
+                               durationSeconds: duration, startTimeMillis: startMillis, cost: cost)
                 router.popToRoot()
             }
         case .agentCalling(let video):
@@ -143,7 +147,7 @@ struct RootView: View {
 
 /// Logs a finished call. Runs in a detached task so navigating away doesn't cut it short.
 enum CallLog {
-    static func record(channelName: String, peerName: String, callType: CallType, durationSeconds: Int, startTimeMillis: Int64) {
+    static func record(channelName: String, peerName: String, callType: CallType, durationSeconds: Int, startTimeMillis: Int64, cost: Int) {
         // channelName is "expert-<expertUid>", which recovers the expert's uid.
         let otherPartyId = channelName.hasPrefix("expert-") ? String(channelName.dropFirst("expert-".count)) : channelName
         let myUid = Auth.auth().currentUser?.uid
@@ -151,7 +155,7 @@ enum CallLog {
             try? await CallHistoryRepository().logCall(CallHistoryEntry(
                 expertId: otherPartyId, expertName: peerName, callType: callType.rawValue,
                 startTimeMillis: startTimeMillis, durationSeconds: durationSeconds,
-                cost: 0, // real experts don't have per-minute pricing set up yet
+                cost: cost, // what this device paid (the client); 0 on the expert's side
                 channelName: channelName
             ))
             // Only count the consultation from the expert's own device, so one call isn't counted twice.
@@ -172,23 +176,27 @@ private struct AffordCallGate<Content: View>: View {
 
     @ObservedObject private var wallet = Wallet.shared
     @State private var placeCall = false
-    @State private var calleeIsExpert: Bool?
+    /// Each expert sets their own price, so look them up first.
+    @State private var looked = false
+    /// The expert's video price; nil if not an expert (or the lookup failed: the server still checks the balance).
+    @State private var callRate: Int?
 
     var body: some View {
-        let canAfford = wallet.balance >= wallet.expertRatePerMin
         Group {
-            if placeCall || canAfford || calleeIsExpert == false {
+            if placeCall || (looked && (callRate.map { wallet.balance >= $0 } ?? true)) {
                 content().onAppear { placeCall = true }
             } else {
                 Color.white.ignoresSafeArea()
                     .overlay {
-                        if calleeIsExpert == true {
+                        if let rate = callRate {
                             AddMoneySheet(onDismiss: { if !placeCall { AppRouter.shared.pop() } },
-                                          message: "Calls with \(calleeName) are ₹\(wallet.expertRatePerMin)/min — add money to call.")
+                                          message: "Calls with \(calleeName) are ₹\(rate)/min — add money to call.")
                         }
                     }
                     .task {
-                        calleeIsExpert = (try? await UserRepository().getExpert(calleeUid)) != nil
+                        let expert = try? await UserRepository().getExpert(calleeUid)
+                        callRate = expert?.callRate
+                        looked = true
                     }
             }
         }
