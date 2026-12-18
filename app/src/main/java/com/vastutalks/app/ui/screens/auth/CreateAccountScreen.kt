@@ -1,5 +1,6 @@
 package com.vastutalks.app.ui.screens.auth
 
+import androidx.compose.ui.text.withStyle
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.offset
@@ -69,11 +70,20 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import kotlinx.coroutines.launch
+import androidx.lifecycle.repeatOnLifecycle
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.vastutalks.app.data.model.ExpertProfile
 import com.vastutalks.app.data.model.UserRole
+import com.vastutalks.app.ui.theme.TextHint
+import com.vastutalks.app.ui.components.keepAboveKeyboard
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import com.vastutalks.app.data.repository.ExpertDetails
 import com.vastutalks.app.ui.components.GradientButton
 import com.vastutalks.app.ui.components.ProfilePhotoEditor
@@ -102,27 +112,25 @@ fun CreateAccountScreen(
     var selectedRole by remember { mutableStateOf(if (startAsExpert) UserRole.VASTU_EXPERT else UserRole.NORMAL_USER) }
     var photo by remember { mutableStateOf<android.graphics.Bitmap?>(null) }
     // Expert-only: the details shown on their card and profile.
-    var specialty by remember { mutableStateOf("") }
+    // An expert can pick several specialties; stored joined as one string (see ExpertProfile.specialties).
+    var specialties by remember { mutableStateOf(listOf<String>()) }
     var experience by remember { mutableStateOf("") }
     var city by remember { mutableStateOf("") }
     var bio by remember { mutableStateOf("") }
+    var chatFee by remember { mutableStateOf("") }
+    var videoFee by remember { mutableStateOf("") }
 
     val uiState by authViewModel.uiState.collectAsState()
     val phoneStep by authViewModel.phoneStep.collectAsState()
     val phoneError by authViewModel.phoneError.collectAsState()
-    /** Account made; waiting on the emailed verification link. */
-    var awaitingEmail by remember { mutableStateOf(false) }
-    // Leaving sign-up half-way must not leave a phone-only session behind.
+    val emailStep by authViewModel.emailStep.collectAsState()
+    val emailError by authViewModel.emailError.collectAsState()
+    // Leaving sign-up half-way must not leave a half-made session behind.
     val leave = {
-        if (!awaitingEmail) authViewModel.resetPhone()
+        authViewModel.abandonSignUp()
         onBack()
     }
-    androidx.activity.compose.BackHandler(enabled = !awaitingEmail) { leave() }
-    // On the verify-email step, Back is "Use another account" (they can sign in and verify later).
-    androidx.activity.compose.BackHandler(enabled = awaitingEmail) {
-        authViewModel.signOut()
-        onBack()
-    }
+    androidx.activity.compose.BackHandler { leave() }
 
     var errorText by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(uiState.errorMessage) {
@@ -134,19 +142,34 @@ fun CreateAccountScreen(
 
     val isExpert = selectedRole == UserRole.VASTU_EXPERT
     val context = androidx.compose.ui.platform.LocalContext.current
-    /** An expert's application went through: show "Application submitted". */
+    /** An expert's application went through: show the "Request submitted" dialog. */
     var submitted by remember { mutableStateOf(false) }
+    /** When the expert applied; set, the form shows the design's "Application under review" countdown. */
+    // Applied earlier from this phone and not approved yet: they can't apply
+    // again, and the countdown runs on from that last request.
+    var reviewAt by remember { mutableStateOf(PendingApplication.load(context)?.atMillis) }
+    val showSubmitted = { if (reviewAt == null) reviewAt = System.currentTimeMillis(); submitted = true }
+    /** Expert role with an application already in review: the form is replaced by the review status. */
+    val locked = isExpert && reviewAt != null
+    val formScroll = rememberScrollState()
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
     // Everything still missing, so the user knows why the button is disabled.
     val missing = buildList {
         if (isExpert && photo == null) add("profile photo")
         if (fullName.isBlank()) add("name")
         if (!email.contains('@')) add("email")
         if (phoneStep !is PhoneStep.Verified) add("verified mobile number")
+        // Debug test number: no phone session to verify an email on.
+        else if (email.contains('@') && !isTestSignupPhone(normalizeIndianPhone(mobile)) &&
+            (emailStep as? EmailStep.Verified)?.email?.equals(email.trim(), ignoreCase = true) != true
+        ) add("verified email")
         if (isExpert) {
-            if (specialty.isBlank()) add("specialty")
-            if (experience.toIntOrNull() == null) add("years of experience")
+            if (specialties.isEmpty()) add("specialty")
+            if ((experience.toIntOrNull() ?: 0) < 1) add("years of experience (at least 1)")
             if (city.isBlank()) add("city")
-            if (bio.isBlank()) add("about you")
+            if (bio.trim().length < 20) add("about you")
+            if ((chatFee.toIntOrNull() ?: 0) < ExpertProfile.MIN_RATE) add("chat fee")
+            if ((videoFee.toIntOrNull() ?: 0) < ExpertProfile.MIN_RATE) add("video call fee")
         }
         if (password.length < 6) add("password (6+ characters)")
         else if (password != confirmPassword) add("matching passwords")
@@ -161,7 +184,7 @@ fun CreateAccountScreen(
             .fillMaxSize()
             .background(Color.White)
             .imePadding()
-            .verticalScroll(rememberScrollState())
+            .verticalScroll(formScroll)
     ) {
         NightHero(Modifier.fillMaxWidth()) {
             Column(Modifier.statusBarsPadding().padding(start = 22.dp, end = 22.dp, top = 12.dp, bottom = 42.dp)) {
@@ -202,6 +225,7 @@ fun CreateAccountScreen(
                 .padding(start = 22.dp, end = 22.dp, top = 22.dp, bottom = 4.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
+            reviewAt?.let { if (isExpert) ApplicationUnderReviewCard(it) }
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 RoleCard(
                     title = "User",
@@ -219,163 +243,238 @@ fun CreateAccountScreen(
                 ) { selectedRole = UserRole.VASTU_EXPERT }
             }
 
-            // Experts need a photo for their card in the directory.
-            if (isExpert) Row(verticalAlignment = Alignment.CenterVertically) {
-                ProfilePhotoEditor(
-                    photo = "",
-                    name = fullName,
-                    size = 60.dp,
-                    picked = photo,
-                    onPicked = { photo = it }
-                )
+            if (locked) {
+                val name = remember { PendingApplication.load(context)?.name.orEmpty() }
                 Text(
-                    when {
-                        photo != null -> "Tap to change photo"
-                        isExpert -> "Add your profile photo (required)"
-                        else -> "Add a profile photo (optional)"
-                    },
-                    fontSize = 12.sp,
-                    color = if (photo == null && isExpert) VastuPrimary else TextSecondary,
-                    modifier = Modifier.padding(start = 14.dp)
+                    (if (name.isNotBlank()) "$name, your" else "Your") +
+                        " expert application has been sent. You can't send another one while it's being reviewed. " +
+                        "We'll let you know once it's approved, then sign in from the Partner app.",
+                    fontSize = 12.5.sp, lineHeight = 19.sp, color = TextBody
                 )
-            }
-
-            VastuTextField(value = fullName, onValueChange = { fullName = it }, placeholder = "Full name", leadingIcon = Icons.Outlined.Person)
-            VastuTextField(value = email, onValueChange = { email = it }, placeholder = "Email", leadingIcon = Icons.Outlined.Email, keyboardType = KeyboardType.Email)
-            MobileVerifyField(
-                mobile = mobile,
-                onMobileChange = {
-                    if (phoneStep !is PhoneStep.Idle) authViewModel.resetPhone()
-                    mobile = it
-                },
-                step = phoneStep,
-                error = phoneError,
-                onSend = { context.findActivity()?.let { authViewModel.sendPhoneCode(it, mobile) } },
-                onVerifyCode = authViewModel::verifyPhoneCode,
-                onEdit = authViewModel::resetPhone
-            )
-            VastuTextField(
-                value = password,
-                onValueChange = { password = it },
-                placeholder = "Password",
-                leadingIcon = Icons.Outlined.Lock,
-                isPassword = true,
-                passwordVisible = passwordVisible,
-                onTogglePasswordVisibility = { passwordVisible = !passwordVisible }
-            )
-            Column {
-                VastuTextField(
-                    value = confirmPassword,
-                    onValueChange = { confirmPassword = it },
-                    placeholder = "Confirm password",
-                    leadingIcon = Icons.Outlined.Lock,
-                    isPassword = true,
-                    passwordVisible = confirmPasswordVisible,
-                    onTogglePasswordVisibility = { confirmPasswordVisible = !confirmPasswordVisible }
+                GradientButton(
+                    text = "Application under review",
+                    onClick = { submitted = true }
                 )
-                if (confirmPassword.isNotEmpty() && password != confirmPassword) {
-                    Text("Passwords do not match", fontSize = 11.sp, color = Color(0xFFE53E3E), modifier = Modifier.padding(start = 4.dp, top = 6.dp))
-                }
-            }
-
-            if (isExpert) {
-                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 4.dp)) {
-                    Text("EXPERT DETAILS", color = VastuPrimary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 0.4.sp)
-                    Box(Modifier.padding(start = 10.dp).weight(1f).height(1.dp).background(Color(0xFFEFEFF4)))
-                }
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    EXPERT_SPECIALTIES.forEach { (label, option) ->
-                        val selected = specialty == option
+            } else {
+                // Experts need a photo for their card in the directory.
+                if (isExpert) Row(verticalAlignment = Alignment.CenterVertically) {
+                    ProfilePhotoEditor(
+                        photo = "",
+                        name = fullName,
+                        size = 64.dp,
+                        picked = photo,
+                        onPicked = { photo = it }
+                    )
+                    Column(Modifier.padding(start = 14.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                         Text(
-                            label,
-                            fontSize = 11.5.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = if (selected) VastuPrimary else TextBody,
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(999.dp))
-                                .background(if (selected) VastuPrimarySoft else Color.White)
-                                .border(1.dp, if (selected) VastuPrimary else CardBorder, RoundedCornerShape(999.dp))
-                                .clickable { specialty = option }
-                                .padding(horizontal = 12.dp, vertical = 8.dp)
+                            androidx.compose.ui.text.buildAnnotatedString {
+                                append(if (photo != null) "Change profile photo" else "Add your profile photo")
+                                if (photo == null) withStyle(androidx.compose.ui.text.SpanStyle(color = RequiredRed, fontWeight = FontWeight.SemiBold)) { append(" *") }
+                            },
+                            fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold, color = VastuPrimary
                         )
+                        if (photo != null) Text(
+                            "Remove photo", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Color(0xFFC53030),
+                            modifier = Modifier.clickable { photo = null }
+                        ) else Text("A clear photo of your face. Clients see it on your profile.", fontSize = 12.sp, lineHeight = 17.sp, color = Color(0xFF5B6475))
                     }
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    VastuTextField(
-                        value = experience,
-                        onValueChange = { experience = it.filter(Char::isDigit).take(2) },
-                        placeholder = "Experience (yrs)",
-                        leadingIcon = Icons.Outlined.WorkspacePremium,
-                        keyboardType = KeyboardType.Number,
-                        modifier = Modifier.weight(1f)
-                    )
-                    VastuTextField(
-                        value = city,
-                        onValueChange = { city = it },
-                        placeholder = "City",
-                        leadingIcon = Icons.Outlined.LocationOn,
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-                VastuTextField(
-                    value = bio,
-                    onValueChange = { bio = it.take(400) },
-                    placeholder = "About you: experience, approach and what you help clients with",
-                    leadingIcon = Icons.Outlined.Info,
-                    minLines = 3
-                )
-                Text("We verify every expert profile within 24 hours before it goes live.", fontSize = 11.sp, color = TextSecondary, lineHeight = 16.sp)
-            }
-
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(
-                    Modifier
-                        .size(20.dp)
-                        .clip(RoundedCornerShape(6.dp))
-                        .background(if (agreedToTerms) VastuPrimary else Color.White)
-                        .border(1.5.dp, if (agreedToTerms) VastuPrimary else Color(0xFFCBD5E0), RoundedCornerShape(6.dp))
-                        .clickable { agreedToTerms = !agreedToTerms },
-                    contentAlignment = Alignment.Center
-                ) {
-                    if (agreedToTerms) Icon(Icons.Filled.Check, null, tint = Color.White, modifier = Modifier.size(13.dp))
-                }
-                Text("I agree to the ", fontSize = 11.5.sp, color = TextSecondary, modifier = Modifier.padding(start = 10.dp).clickable { agreedToTerms = !agreedToTerms })
-                Text("Terms", fontSize = 11.5.sp, color = VastuPrimary, fontWeight = FontWeight.SemiBold, modifier = Modifier.clickable { onOpenTerms() })
-                Text(" and ", fontSize = 11.5.sp, color = TextSecondary)
-                Text("Privacy Policy", fontSize = 11.5.sp, color = VastuPrimary, fontWeight = FontWeight.SemiBold, modifier = Modifier.clickable { onOpenPrivacyPolicy() })
-            }
-
-            if (errorText != null) {
-                Text(text = errorText ?: "", fontSize = 12.sp, color = Color(0xFFE53E3E))
-            }
-
-            GradientButton(
-                text = if (isExpert) "Apply as Expert" else "Create Account",
-                enabled = canSubmit,
-                isLoading = uiState.isLoading,
-                onClick = {
-                    errorText = null
-                    authViewModel.signUp(
-                        fullName = fullName,
-                        email = email,
-                        password = password,
-                        role = selectedRole,
-                        phone = mobile,
-                        photo = photo,
-                        expert = if (isExpert) ExpertDetails(specialty, experience.toInt(), city.trim(), bio.trim()) else null,
-                        onSuccess = { awaitingEmail = true }
-                    )
-                }
-            )
-            if (!canSubmit) {
                 Text(
-                    "Still needed: " + missing.joinToString(", "),
-                    fontSize = 11.5.sp,
-                    color = TextSecondary,
+                    androidx.compose.ui.text.buildAnnotatedString {
+                        append("Fields marked ")
+                        withStyle(androidx.compose.ui.text.SpanStyle(color = RequiredRed, fontWeight = FontWeight.SemiBold)) { append("*") }
+                        append(" are required")
+                    },
+                    fontSize = 12.sp, color = Color(0xFF5B6475)
                 )
+
+                VastuTextField(value = fullName, onValueChange = { fullName = it }, placeholder = "Full name", leadingIcon = Icons.Outlined.Person, required = true)
+                EmailVerifyField(
+                    email = email,
+                    onEmailChange = {
+                        if (emailStep !is EmailStep.Idle) authViewModel.resetEmail()
+                        email = it
+                    },
+                    step = emailStep,
+                    error = emailError,
+                    onSend = { authViewModel.verifyEmail(email, password, confirmPassword, fullName) },
+                    onCheck = { authViewModel.checkEmailVerified() },
+                    onEdit = authViewModel::resetEmail
+                )
+                MobileVerifyField(
+                    mobile = mobile,
+                    onMobileChange = {
+                        if (phoneStep !is PhoneStep.Idle) authViewModel.resetPhone()
+                        mobile = it
+                    },
+                    step = phoneStep,
+                    error = phoneError,
+                    onSend = { context.findActivity()?.let { authViewModel.sendPhoneCode(it, mobile) } },
+                    onVerifyCode = authViewModel::verifyPhoneCode,
+                    onEdit = authViewModel::resetPhone,
+                    // The email is saved on this number's account: changing the number would lose it.
+                    canEdit = emailStep is EmailStep.Idle
+                )
+                Column {
+                    VastuTextField(
+                        value = password,
+                        onValueChange = { password = it },
+                        placeholder = "Password",
+                        leadingIcon = Icons.Outlined.Lock,
+                        isPassword = true,
+                        passwordVisible = passwordVisible,
+                        onTogglePasswordVisibility = { passwordVisible = !passwordVisible },
+                        required = true
+                    )
+                    PasswordRules(password, Modifier.padding(start = 2.dp, end = 2.dp, top = 8.dp))
+                }
+                Column {
+                    VastuTextField(
+                        value = confirmPassword,
+                        onValueChange = { confirmPassword = it },
+                        placeholder = "Confirm password",
+                        leadingIcon = Icons.Outlined.Lock,
+                        isPassword = true,
+                        passwordVisible = confirmPasswordVisible,
+                        onTogglePasswordVisibility = { confirmPasswordVisible = !confirmPasswordVisible },
+                        required = true
+                    )
+                    if (confirmPassword.isNotEmpty() && password != confirmPassword) {
+                        Text("Passwords do not match", fontSize = 11.sp, color = Color(0xFFE53E3E), modifier = Modifier.padding(start = 4.dp, top = 6.dp))
+                    }
+                }
+
+                if (isExpert) {
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 4.dp)) {
+                        Text("EXPERT DETAILS", color = VastuPrimary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 0.4.sp)
+                        Box(Modifier.padding(start = 10.dp).weight(1f).height(1.dp).background(Color(0xFFEFEFF4)))
+                    }
+                    Text(
+                        androidx.compose.ui.text.buildAnnotatedString {
+                            append("Your specialties: pick all that apply")
+                            withStyle(androidx.compose.ui.text.SpanStyle(color = RequiredRed, fontWeight = FontWeight.SemiBold)) { append(" *") }
+                        },
+                        fontSize = 11.5.sp, color = TextSecondary
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        EXPERT_SPECIALTIES.forEach { (label, option) ->
+                            val selected = option in specialties
+                            Text(
+                                label,
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = if (selected) VastuPrimary else TextBody,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .background(if (selected) VastuPrimarySoft else Color.White)
+                                    .border(1.dp, if (selected) VastuPrimary else CardBorder, RoundedCornerShape(999.dp))
+                                    .clickable { specialties = if (selected) specialties - option else specialties + option }
+                                    .padding(horizontal = 12.dp, vertical = 8.dp)
+                            )
+                        }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        VastuTextField(
+                            value = experience,
+                            // Digits only, no leading zeros, at most 2 (as in the design).
+                            onValueChange = { experience = it.filter(Char::isDigit).trimStart('0').take(2).ifEmpty { if (it.any(Char::isDigit)) "0" else "" } },
+                            placeholder = "Experience",
+                            leadingIcon = Icons.Outlined.WorkspacePremium,
+                            keyboardType = KeyboardType.Number,
+                            modifier = Modifier.weight(1f),
+                            required = true,
+                            suffix = "yrs"
+                        )
+                        VastuTextField(
+                            value = city,
+                            onValueChange = { city = it },
+                            placeholder = "City",
+                            leadingIcon = Icons.Outlined.LocationOn,
+                            modifier = Modifier.weight(1f),
+                            required = true
+                        )
+                    }
+                    if (experience.isNotEmpty() && (experience.toIntOrNull() ?: 0) < 1) {
+                        Text("Experience must be at least 1 year", fontSize = 12.sp, color = Color(0xFFC53030), modifier = Modifier.padding(start = 4.dp).offset(y = (-4).dp))
+                    }
+                    VastuTextField(
+                        value = bio,
+                        onValueChange = { bio = it.take(400) },
+                        placeholder = "About you: experience, approach and what you help clients with",
+                        leadingIcon = Icons.Outlined.Info,
+                        minLines = 3,
+                        required = true
+                    )
+                    ConsultationFees(chatFee, { chatFee = it }, videoFee, { videoFee = it })
+                    Text("We review every expert profile within 24 working hours before it goes live.", fontSize = 11.sp, color = TextSecondary, lineHeight = 16.sp)
+                }
+
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(
+                        Modifier
+                            .size(20.dp)
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(if (agreedToTerms) VastuPrimary else Color.White)
+                            .border(1.5.dp, if (agreedToTerms) VastuPrimary else Color(0xFFCBD5E0), RoundedCornerShape(6.dp))
+                            .clickable { agreedToTerms = !agreedToTerms },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (agreedToTerms) Icon(Icons.Filled.Check, null, tint = Color.White, modifier = Modifier.size(13.dp))
+                    }
+                    Text("I agree to the ", fontSize = 11.5.sp, color = TextSecondary, modifier = Modifier.padding(start = 10.dp).clickable { agreedToTerms = !agreedToTerms })
+                    Text("Terms", fontSize = 11.5.sp, color = VastuPrimary, fontWeight = FontWeight.SemiBold, modifier = Modifier.clickable { onOpenTerms() })
+                    Text(" and ", fontSize = 11.5.sp, color = TextSecondary)
+                    Text("Privacy Policy", fontSize = 11.5.sp, color = VastuPrimary, fontWeight = FontWeight.SemiBold, modifier = Modifier.clickable { onOpenPrivacyPolicy() })
+                    Text(" *", fontSize = 11.5.sp, color = RequiredRed, fontWeight = FontWeight.SemiBold)
+                }
+
+                if (errorText != null) {
+                    Text(text = errorText ?: "", fontSize = 12.sp, color = Color(0xFFE53E3E))
+                }
+
+                GradientButton(
+                    text = if (isExpert) "Apply as Expert" else "Create Account",
+                    enabled = canSubmit,
+                    isLoading = uiState.isLoading,
+                    onClick = {
+                        errorText = null
+                        authViewModel.signUp(
+                            fullName = fullName,
+                            email = email,
+                            password = password,
+                            role = selectedRole,
+                            phone = mobile,
+                            photo = photo,
+                            expert = if (isExpert) ExpertDetails(
+                                ExpertProfile.joinSpecialties(EXPERT_SPECIALTIES.map { it.second }.filter { it in specialties }), experience.toInt(), city.trim(), bio.trim(),
+                                chatRatePerMin = chatFee.toInt().coerceIn(ExpertProfile.MIN_RATE, ExpertProfile.MAX_RATE),
+                                videoRatePerMin = videoFee.toInt().coerceIn(ExpertProfile.MIN_RATE, ExpertProfile.MAX_RATE)
+                            ) else null,
+                            onSuccess = {
+                                // The application now exists: remember it so this phone can't send another.
+                                if (isExpert) {
+                                    val now = System.currentTimeMillis()
+                                    com.google.firebase.auth.FirebaseAuth.getInstance().currentUser?.uid?.let {
+                                        PendingApplication.save(context, it, now, fullName.trim())
+                                    }
+                                    reviewAt = now
+                                }
+                                // The email was verified on the form, so the account is ready.
+                                if (isExpert) showSubmitted() else onAccountCreated()
+                            }
+                        )
+                    }
+                )
+                if (!canSubmit && isExpert) {
+                    Text(
+                        "Still needed: " + missing.joinToString(", "),
+                        fontSize = 11.5.sp,
+                        color = TextSecondary,
+                    )
+                }
             }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
                 Text("Already have an account? ", color = TextSecondary, fontSize = 12.5.sp)
@@ -384,27 +483,27 @@ fun CreateAccountScreen(
             SecureNote(Modifier.padding(bottom = 16.dp))
         }
     }
-    if (awaitingEmail && !submitted) VerifyEmailScreen(
-        onVerified = {
-            awaitingEmail = false
-            if (isExpert) submitted = true else onAccountCreated()
-        },
-        onUseAnotherAccount = {
+    // "Got it" (or ✕) closes the dialog and, as in the design, stays on the form
+    // scrolled to the top, where the "Application under review" countdown shows.
+    // The account can't be used until it's approved, so sign it out now.
+    reviewAt?.let { at ->
+        if (submitted) ApplicationSubmitted(submittedAt = at, onDone = {
+            submitted = false
             authViewModel.signOut()
-            onBack()
-        }
-    )
-    if (submitted) ApplicationSubmitted(onDone = {
-        authViewModel.signOut()
-        onBack()
-    })
+            scope.launch { formScroll.animateScrollTo(0) }
+        })
+    }
     }
 }
 
-/** The design's "Application submitted" dialog after an expert applies. */
+/**
+ * The design's "Request submitted" dialog after an expert applies, with the
+ * time left of the 24 working hours the team takes to review them.
+ */
 @Composable
-private fun ApplicationSubmitted(onDone: () -> Unit) {
+fun ApplicationSubmitted(submittedAt: Long, onDone: () -> Unit) {
     androidx.activity.compose.BackHandler(onBack = onDone)
+    val leftLabel = reviewTimeLeft(submittedAt).label
     Box(
         Modifier
             .fillMaxSize()
@@ -413,56 +512,271 @@ private fun ApplicationSubmitted(onDone: () -> Unit) {
             .padding(24.dp),
         contentAlignment = Alignment.Center
     ) {
-        Column(
+        Box(
             Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(24.dp))
                 .background(Color.White)
-                .padding(start = 22.dp, end = 22.dp, top = 28.dp, bottom = 22.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            Box(Modifier.size(68.dp).clip(CircleShape).background(Color(0xFFECFDF5)), contentAlignment = Alignment.Center) {
-                Box(Modifier.size(48.dp).clip(CircleShape).background(Color(0xFF10B981)), contentAlignment = Alignment.Center) {
-                    Icon(Icons.Filled.Check, null, tint = Color.White, modifier = Modifier.size(24.dp))
-                }
-            }
-            Text("Application submitted", fontSize = 19.sp, fontWeight = FontWeight.Bold, color = TextPrimary, modifier = Modifier.padding(top = 18.dp))
-            Text(
-                "Your account has been successfully created and submitted for review! Our team will connect with you within 24 working hours. Thank you for your patience!",
-                fontSize = 12.5.sp, lineHeight = 20.sp, color = TextBody, textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-                modifier = Modifier.padding(top = 10.dp)
-            )
-            Row(
-                Modifier
-                    .padding(top = 20.dp)
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(Color(0xFFF7F5FF))
-                    .padding(horizontal = 12.dp, vertical = 9.dp),
-                horizontalArrangement = Arrangement.Center,
-                verticalAlignment = Alignment.CenterVertically
+            Column(
+                Modifier.padding(start = 22.dp, end = 22.dp, top = 28.dp, bottom = 22.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                Icon(Icons.Outlined.Schedule, null, tint = VastuPrimary, modifier = Modifier.size(14.dp))
-                Text(" Status: Under review", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = VastuPrimary)
+                Box(Modifier.size(68.dp).clip(CircleShape).background(Color(0xFFECFDF5)), contentAlignment = Alignment.Center) {
+                    Box(Modifier.size(48.dp).clip(CircleShape).background(Color(0xFF10B981)), contentAlignment = Alignment.Center) {
+                        Icon(Icons.Filled.Check, null, tint = Color.White, modifier = Modifier.size(24.dp))
+                    }
+                }
+                Text("Request submitted", fontSize = 19.sp, fontWeight = FontWeight.Bold, color = TextPrimary, modifier = Modifier.padding(top = 18.dp))
+                Text(
+                    androidx.compose.ui.text.buildAnnotatedString {
+                        append("Your request has been submitted and will be reviewed by our internal team. We’ll get back to you within ")
+                        pushStyle(androidx.compose.ui.text.SpanStyle(fontWeight = FontWeight.Bold, color = TextPrimary)); append("24 working hours"); pop()
+                        append(".")
+                    },
+                    fontSize = 13.sp, lineHeight = 21.sp, color = TextBody, textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                    modifier = Modifier.padding(top = 10.dp)
+                )
+                Row(
+                    Modifier
+                        .padding(top = 16.dp)
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(Color(0xFFF7F5FF))
+                        .padding(horizontal = 12.dp, vertical = 9.dp),
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(Icons.Outlined.Schedule, null, tint = Color(0xFF5B4BD6), modifier = Modifier.size(14.dp))
+                    Text(" Status: Under review · $leftLabel left", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Color(0xFF5B4BD6))
+                }
+                Box(
+                    Modifier
+                        .padding(top = 20.dp)
+                        .fillMaxWidth()
+                        .height(50.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(VastuPrimary)
+                        .clickable(onClick = onDone),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text("Got it", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                }
             }
             Box(
                 Modifier
-                    .padding(top = 20.dp)
-                    .fillMaxWidth()
-                    .height(50.dp)
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(VastuPrimary)
+                    .align(Alignment.TopEnd)
+                    .padding(12.dp)
+                    .size(40.dp)
+                    .clip(CircleShape)
+                    .background(Color(0xFFF1F1F6))
                     .clickable(onClick = onDone),
                 contentAlignment = Alignment.Center
             ) {
-                Text("Back to Sign In", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                Icon(Icons.Filled.Close, "Close", tint = Color(0xFF334155), modifier = Modifier.size(18.dp))
             }
         }
     }
 }
 
+private const val REVIEW_MILLIS = 24 * 60 * 60 * 1000L
+
+private class ReviewTimeLeft(val label: String, val fraction: Float)
+
+/** Ticks every second: what's left of the 24 h review that started at [submittedAt]. */
+@Composable
+private fun reviewTimeLeft(submittedAt: Long): ReviewTimeLeft {
+    var now by remember { mutableStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(submittedAt) {
+        while (true) {
+            kotlinx.coroutines.delay(1_000)
+            now = System.currentTimeMillis()
+        }
+    }
+    val leftMs = (submittedAt + REVIEW_MILLIS - now).coerceIn(0, REVIEW_MILLIS)
+    val left = leftMs / 1000
+    return ReviewTimeLeft(
+        "%dh %02dm %02ds".format(left / 3600, left % 3600 / 60, left % 60),
+        1f - leftMs.toFloat() / REVIEW_MILLIS
+    )
+}
+
+/**
+ * The design's "Application under review" card: the time left of the 24
+ * working hours, a progress bar, and when they applied / can expect a reply.
+ */
+@Composable
+fun ApplicationUnderReviewCard(submittedAt: Long, modifier: Modifier = Modifier) {
+    val t = reviewTimeLeft(submittedAt)
+    val india = java.util.Locale("en", "IN")
+    val time = java.text.SimpleDateFormat("h:mm a", india)
+    val day = java.text.SimpleDateFormat("EEE, d MMM", india)
+    val at = java.util.Date(submittedAt)
+    val by = java.util.Date(submittedAt + REVIEW_MILLIS)
+    val sameDay = android.text.format.DateUtils.isToday(submittedAt)
+    Column(
+        modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(Brush.linearGradient(listOf(Color(0xFFF7F5FF), Color(0xFFFFF7ED))))
+            .border(1.dp, Color(0xFFE4DDFE), RoundedCornerShape(16.dp))
+            .padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(38.dp).clip(RoundedCornerShape(12.dp)).background(VastuPrimary), contentAlignment = Alignment.Center) {
+                Icon(Icons.Outlined.Schedule, null, tint = Color.White, modifier = Modifier.size(18.dp))
+            }
+            Column(Modifier.padding(start = 10.dp)) {
+                Text("Application under review", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = TextPrimary)
+                Text("Our team will get back to you within 24 working hours.", fontSize = 12.sp, lineHeight = 17.sp, color = TextBody, modifier = Modifier.padding(top = 1.dp))
+            }
+        }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.Bottom) {
+            Text(t.label, fontSize = 22.sp, fontWeight = FontWeight.Bold, color = TextPrimary)
+            Text("remaining", fontSize = 12.sp, color = TextBody, modifier = Modifier.padding(bottom = 3.dp))
+        }
+        Box(Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp)).background(Color(0xFFE9E5FB))) {
+            Box(
+                Modifier
+                    .fillMaxWidth(t.fraction.coerceAtLeast(0.02f))
+                    .height(6.dp)
+                    .clip(RoundedCornerShape(3.dp))
+                    .background(Brush.horizontalGradient(listOf(VastuPrimary, Color(0xFFA855F7))))
+            )
+        }
+        Text(
+            "Submitted ${if (sameDay) "today" else day.format(at)}, ${time.format(at).lowercase()} · Expect a reply by ${day.format(by)}, ${time.format(by).lowercase()}",
+            fontSize = 12.sp, lineHeight = 18.sp, color = TextBody
+        )
+    }
+}
+
+/**
+ * The design's "Your consultation fee" card: what clients pay per minute for
+ * a chat and a video call, what the expert keeps after the platform fee, and
+ * the platform-fee note.
+ */
+@Composable
+internal fun ConsultationFees(chat: String, onChat: (String) -> Unit, video: String, onVideo: (String) -> Unit) {
+    val share = com.vastutalks.app.data.billing.Wallet.expertSharePercent.coerceIn(0, 100)
+    val fee = 100 - share
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .border(1.dp, Color(0xFFECECF3), RoundedCornerShape(16.dp))
+            .background(Color.White)
+            .padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Column {
+            Text("Your consultation fee", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = TextPrimary)
+            Text(
+                "The price clients pay per minute. Set any amount; there is no minimum or maximum.",
+                fontSize = 12.sp, color = Color(0xFF5B6475), lineHeight = 17.sp, modifier = Modifier.padding(top = 2.dp)
+            )
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            FeeField("Chat", "e.g. 30", chat, onChat, share, Modifier.weight(1f))
+            FeeField("Video call", "e.g. 40", video, onVideo, share, Modifier.weight(1f))
+        }
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp))
+                .background(Color(0xFFFFFBEB))
+                .border(1.dp, Color(0xFFFDE68A), RoundedCornerShape(12.dp))
+                .padding(12.dp)
+        ) {
+            Icon(Icons.Filled.Info, null, tint = Color(0xFFB45309), modifier = Modifier.padding(top = 1.dp).size(18.dp))
+            Column(Modifier.padding(start = 10.dp)) {
+                Text("$fee% platform fee is deducted from your earnings", fontSize = 12.5.sp, fontWeight = FontWeight.Bold, color = Color(0xFF78350F), lineHeight = 17.sp)
+                Text(
+                    "You receive $share% of every paid session. Set your price with this in mind. Example: if you charge ₹40/min, you earn ${rupeesLabel(40 * share / 100.0)}/min.",
+                    fontSize = 12.sp, color = Color(0xFF78350F), lineHeight = 18.sp, modifier = Modifier.padding(top = 3.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun FeeField(label: String, hint: String, value: String, onChange: (String) -> Unit, sharePercent: Int, modifier: Modifier) {
+    val n = value.toIntOrNull() ?: 0
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text(
+            androidx.compose.ui.text.buildAnnotatedString {
+                append(label)
+                withStyle(androidx.compose.ui.text.SpanStyle(color = RequiredRed, fontWeight = FontWeight.SemiBold)) { append(" *") }
+            },
+            fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Color(0xFF334155)
+        )
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .height(50.dp)
+                .clip(RoundedCornerShape(14.dp))
+                .background(Color(0xFFF6F6F9))
+                .border(1.dp, if (n > 0) Color(0xFFC4B5FD) else Color.Transparent, RoundedCornerShape(14.dp))
+                .padding(horizontal = 14.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text("₹", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = Color(0xFF334155))
+            Box(Modifier.weight(1f).padding(start = 6.dp), contentAlignment = Alignment.CenterStart) {
+                if (value.isEmpty()) Text(hint, fontSize = 14.sp, color = TextHint)
+                androidx.compose.foundation.text.BasicTextField(
+                    value = value,
+                    onValueChange = { onChange(it.filter(Char::isDigit).trimStart('0').take(5)) },
+                    singleLine = true,
+                    textStyle = androidx.compose.ui.text.TextStyle(fontSize = 14.sp, color = TextPrimary),
+                    keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = KeyboardType.Number),
+                    modifier = Modifier.fillMaxWidth().keepAboveKeyboard().semantics { contentDescription = "$label fee in rupees per minute" }
+                )
+            }
+            Text("/min", fontSize = 12.sp, color = Color(0xFF5B6475))
+        }
+        Text(
+            if (n > 0) "You earn ${rupeesLabel(n * sharePercent / 100.0)}/min after ${100 - sharePercent}%" else "Client pays this per minute",
+            fontSize = 12.sp, lineHeight = 17.sp, color = if (n > 0) Color(0xFF15803D) else Color(0xFF5B6475)
+        )
+    }
+}
+
+/** ₹30 or ₹22.5, like the design's rounding to two decimals. */
+private fun rupeesLabel(amount: Double): String {
+    val rounded = Math.round(amount * 100) / 100.0
+    return "₹" + if (rounded % 1.0 == 0.0) rounded.toLong().toString() else rounded.toString()
+}
+
 /** The specialties an expert can pick at sign-up (shown on their card and profile). */
-private val EXPERT_SPECIALTIES = listOf(
+internal val RequiredRed = Color(0xFFE53E3E)
+
+/** The design's password hint and its three rules, each ticked green once met. */
+@Composable
+private fun PasswordRules(password: String, modifier: Modifier = Modifier) {
+    val rules = listOf(
+        "At least 6 characters" to (password.length >= 6),
+        "Mix letters and numbers (recommended)" to (password.any(Char::isLetter) && password.any(Char::isDigit)),
+        "Add a capital letter or symbol (recommended)" to (password.any(Char::isUpperCase) || password.any { !it.isLetterOrDigit() })
+    )
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(5.dp)) {
+        Text("Create a strong password that you don’t use for other apps.", fontSize = 12.sp, lineHeight = 17.sp, color = Color(0xFF5B6475))
+        rules.forEach { (text, ok) ->
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    Modifier.size(16.dp).clip(CircleShape).background(if (ok) Color(0xFF22C55E) else Color(0xFFCBD5E1)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(Icons.Filled.Check, null, tint = Color.White, modifier = Modifier.size(10.dp))
+                }
+                Text(text, fontSize = 12.sp, lineHeight = 17.sp, color = if (ok) Color(0xFF15803D) else Color(0xFF5B6475), modifier = Modifier.padding(start = 6.dp))
+            }
+        }
+    }
+}
+
+internal val EXPERT_SPECIALTIES = listOf(
     "Residential" to "Residential Vastu",
     "Commercial" to "Commercial Vastu",
     "Industrial" to "Industrial Vastu",
@@ -538,7 +852,8 @@ private fun MobileVerifyField(
     error: String?,
     onSend: () -> Unit,
     onVerifyCode: (String) -> Unit,
-    onEdit: () -> Unit
+    onEdit: () -> Unit,
+    canEdit: Boolean = true
 ) {
     val verified = step is PhoneStep.Verified
     val sent = step as? PhoneStep.CodeSent
@@ -552,14 +867,15 @@ private fun MobileVerifyField(
                 onValueChange = { if (!verified) onMobileChange(it.filter { c -> c.isDigit() || c == '+' || c == ' ' }.take(16)) },
                 placeholder = "Mobile number",
                 leadingIcon = Icons.Outlined.PhoneAndroid,
-                keyboardType = KeyboardType.Phone
+                keyboardType = KeyboardType.Phone,
+                required = true
             )
             Row(Modifier.align(Alignment.CenterEnd).padding(end = 9.dp), verticalAlignment = Alignment.CenterVertically) {
                 when {
                     verified -> {
                         Icon(Icons.Filled.Check, null, tint = VerifiedGreen, modifier = Modifier.size(14.dp))
-                        Text(" Verified", color = VerifiedGreen, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
-                        Text(
+                        Text(" Verified", color = VerifiedGreen, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(end = if (canEdit) 0.dp else 6.dp))
+                        if (canEdit) Text(
                             "Edit", color = VastuPrimary, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold,
                             modifier = Modifier.padding(start = 10.dp).clickable(onClick = onEdit)
                         )
@@ -627,6 +943,133 @@ private fun MobileVerifyField(
                     ) {
                         if (sent.checking) androidx.compose.material3.CircularProgressIndicator(color = Color.White, strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
                         else Text("Verify", color = Color.White, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            }
+        }
+        if (error != null) {
+            Text(error, fontSize = 11.sp, color = Color(0xFFE53E3E), modifier = Modifier.padding(start = 4.dp, top = 6.dp))
+        }
+    }
+}
+
+/**
+ * The email field with an inline Verify step, like the mobile's: tap Verify
+ * and a link is emailed; once it's opened (checked every few seconds, and on
+ * "I've opened it") the field shows "Verified". The application is only sent
+ * after that.
+ */
+@Composable
+private fun EmailVerifyField(
+    email: String,
+    onEmailChange: (String) -> Unit,
+    step: EmailStep,
+    error: String?,
+    onSend: () -> Unit,
+    onCheck: suspend () -> Unit,
+    onEdit: () -> Unit
+) {
+    val verified = step is EmailStep.Verified
+    val sent = step as? EmailStep.LinkSent
+    val canSend = email.contains('@') && step is EmailStep.Idle
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    var checking by remember { mutableStateOf(false) }
+    val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+
+    // Coming back from the mail app is enough: keep checking while the link is out.
+    if (sent != null) LaunchedEffect(sent.email) {
+        lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.RESUMED) {
+            while (true) {
+                onCheck()
+                kotlinx.coroutines.delay(4_000)
+            }
+        }
+    }
+
+    Column {
+        Box {
+            VastuTextField(
+                value = email,
+                onValueChange = { if (!verified && sent == null) onEmailChange(it.trim()) },
+                placeholder = "Email",
+                leadingIcon = Icons.Outlined.Email,
+                keyboardType = KeyboardType.Email,
+                required = true
+            )
+            Row(Modifier.align(Alignment.CenterEnd).padding(end = 9.dp), verticalAlignment = Alignment.CenterVertically) {
+                when {
+                    verified -> {
+                        Icon(Icons.Filled.Check, null, tint = VerifiedGreen, modifier = Modifier.size(14.dp))
+                        Text(" Verified", color = VerifiedGreen, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
+                        Text(
+                            "Edit", color = VastuPrimary, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(start = 10.dp).clickable(onClick = onEdit)
+                        )
+                    }
+                    step is EmailStep.Sending -> androidx.compose.material3.CircularProgressIndicator(
+                        color = VastuPrimary, strokeWidth = 2.dp, modifier = Modifier.padding(end = 8.dp).size(18.dp)
+                    )
+                    sent != null -> Text(
+                        "Edit", color = VastuPrimary, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(end = 6.dp).clickable(onClick = onEdit)
+                    )
+                    else -> Text(
+                        "Verify",
+                        color = Color.White,
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier
+                            .height(32.dp)
+                            .clip(RoundedCornerShape(9.dp))
+                            .background(VastuPrimary.copy(alpha = if (canSend) 1f else 0.45f))
+                            .clickable(enabled = canSend, onClick = onSend)
+                            .padding(horizontal = 12.dp, vertical = 7.dp)
+                    )
+                }
+            }
+        }
+
+        if (sent != null) {
+            Column(
+                Modifier
+                    .padding(top = 10.dp)
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(Color(0xFFF7F5FF))
+                    .border(1.dp, Color(0xFFE9E5FF), RoundedCornerShape(14.dp))
+                    .padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(Modifier.size(30.dp).clip(CircleShape).background(VastuPrimary), contentAlignment = Alignment.Center) {
+                        Icon(Icons.Outlined.Email, null, tint = Color.White, modifier = Modifier.size(15.dp))
+                    }
+                    Column(Modifier.padding(start = 10.dp)) {
+                        Text("Check your email", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = TextPrimary)
+                        Text(
+                            "Open the link we sent to ${sent.email}, then come back. Check spam if it's not there.",
+                            fontSize = 10.5.sp, color = TextSecondary, lineHeight = 14.sp, modifier = Modifier.padding(top = 1.dp)
+                        )
+                    }
+                }
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        "Resend link", color = VastuPrimary, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.weight(1f).clickable(onClick = onSend)
+                    )
+                    Box(
+                        Modifier
+                            .height(36.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(VastuPrimary)
+                            .clickable(enabled = !checking) {
+                                scope.launch { checking = true; onCheck(); checking = false }
+                            }
+                            .padding(horizontal = 18.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (checking) androidx.compose.material3.CircularProgressIndicator(color = Color.White, strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
+                        else Text("I've opened it", color = Color.White, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
                     }
                 }
             }

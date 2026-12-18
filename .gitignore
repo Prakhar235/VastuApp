@@ -22,3 +22,6 @@ app/google-services.json
 .firebase/
 app/release/
 GoogleService-Info.plist
+
+# Cloud Functions settings (API key, sender email/numbers): kept out of git
+functions/.env

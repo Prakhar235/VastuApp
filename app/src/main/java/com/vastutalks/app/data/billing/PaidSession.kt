@@ -22,7 +22,7 @@ enum class PaidKind(internal val wire: String) { AGENT("agent"), EXPERT("expert"
  * the wallet has run out. Charging itself happens on the server
  * (billingTick), one minute at a time.
  */
-class PaidSessionState internal constructor(kind: PaidKind) {
+class PaidSessionState internal constructor(private val kind: PaidKind) {
     var ratePerMin by mutableIntStateOf(if (kind == PaidKind.AGENT) Wallet.agentRatePerMin else Wallet.expertRatePerMin)
         internal set
     /** Seconds of free time left, counting down live; 0 once charging. */
@@ -34,8 +34,12 @@ class PaidSessionState internal constructor(kind: PaidKind) {
     /** No free minutes left and less than a minute's worth in the wallet: stop the session and offer Add money. */
     var outOfBalance by mutableStateOf(false)
         internal set
-    /** Under two minutes' worth left while charging: time to warn. */
-    val lowBalance: Boolean get() = !isFree && ratePerMin > 0 && Wallet.balance < ratePerMin * 2
+    /**
+     * Time to warn: as in the design, five minutes' worth or less with an expert
+     * (also when the balance chip turns red); under two minutes' with Anayra.
+     */
+    val lowBalance: Boolean get() = !isFree && ratePerMin > 0 &&
+        Wallet.balance <= ratePerMin * (if (kind == PaidKind.EXPERT) 5 else 2)
     /** Minutes charged so far plus free ones, for the summary. */
     var minutes by mutableIntStateOf(0)
         internal set
@@ -64,7 +68,9 @@ fun rememberPaidSession(
     targetId: String,
     label: String,
     active: Boolean = true,
-    pauseInBackground: Boolean = false
+    pauseInBackground: Boolean = false,
+    /** For expert sessions, "chat" or "video": which of the expert's prices applies. */
+    mode: String = "video"
 ): PaidSessionState {
     val state = remember { PaidSessionState(kind) }
     val lifecycleState by androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle.currentStateFlow
@@ -82,7 +88,7 @@ fun rememberPaidSession(
             val wait = try {
                 val response = FirebaseFunctions.getInstance()
                     .getHttpsCallable("billingTick")
-                    .call(mapOf("sessionId" to sessionId, "kind" to kind.wire, "targetId" to targetId, "label" to label))
+                    .call(mapOf("sessionId" to sessionId, "kind" to kind.wire, "targetId" to targetId, "label" to label, "mode" to mode))
                     .await()
                 @Suppress("UNCHECKED_CAST")
                 val d = response.getData() as Map<String, Any?>

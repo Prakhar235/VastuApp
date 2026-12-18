@@ -50,6 +50,14 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+            <!-- "Update my application" in a Request info email: the web page
+                 hosting/update.html opens vastutalks://update-application?r=<request id>. -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="vastutalks" android:host="update-application" />
+            </intent-filter>
         </activity>
 
         <!-- Shown by VastuMessagingService via a full-screen notification

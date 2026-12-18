@@ -52,6 +52,16 @@ class VastuMessagingService : FirebaseMessagingService() {
     override fun onMessageReceived(message: RemoteMessage) {
         super.onMessageReceived(message)
         val data = message.data
+        // A message from the review team (more info needed, approved, rejected). Applicants
+        // are signed out until approved, so it also shows on the phone the application came from.
+        if (data["type"] == "review") {
+            val to = data["toUid"] ?: return
+            val signedIn = com.google.firebase.auth.FirebaseAuth.getInstance().currentUser?.uid
+            if (to == signedIn || com.vastutalks.app.ui.screens.auth.PendingApplication.load(this)?.uid == to) {
+                showReviewNotification(data["id"].orEmpty(), data["title"].orEmpty(), data["body"].orEmpty())
+            }
+            return
+        }
         // Meant for another account that used this phone (or nobody is signed in): not for whoever is here now.
         val me = com.google.firebase.auth.FirebaseAuth.getInstance().currentUser?.uid ?: return
         data["toUid"]?.let { if (it != me) return }
@@ -114,6 +124,33 @@ class VastuMessagingService : FirebaseMessagingService() {
             .build()
         // One per chat: a newer message replaces the older one.
         NotificationManagerCompat.from(this).notify("chat:$chatId".hashCode(), notification)
+    }
+
+    /** A message from the review team about an expert application; tapping it opens the app. */
+    private fun showReviewNotification(id: String, title: String, body: String) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            return // the email still reaches them
+        }
+        val open = Intent(this, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK
+        }
+        val pendingIntent = PendingIntent.getActivity(
+            this,
+            "review:$id".hashCode(),
+            open,
+            PendingIntent.FLAG_UPDATE_CURRENT or (if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) PendingIntent.FLAG_IMMUTABLE else 0)
+        )
+        val notification = NotificationCompat.Builder(this, POST_ACTIVITY_CHANNEL_ID)
+            .setSmallIcon(R.mipmap.ic_launcher)
+            .setContentTitle(title)
+            .setContentText(body)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+            .setContentIntent(pendingIntent)
+            .setAutoCancel(true)
+            .build()
+        NotificationManagerCompat.from(this).notify("review:$id".hashCode(), notification)
     }
 
     /** A like, comment or reply (sent by the Cloud Functions in /functions); tapping it opens the post. */

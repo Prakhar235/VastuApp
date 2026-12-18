@@ -55,7 +55,12 @@ class MainActivity : ComponentActivity() {
                 VastuNavGraph(
                     initialCallDeepLink = deepLink,
                     initialPostId = intent.getStringExtra(EXTRA_OPEN_POST_ID),
-                    initialChat = intent.getStringExtra(EXTRA_OPEN_CHAT_UID)?.let { it to intent.getStringExtra(EXTRA_OPEN_CHAT_NAME).orEmpty() }
+                    initialChat = intent.getStringExtra(EXTRA_OPEN_CHAT_UID)?.let { it to intent.getStringExtra(EXTRA_OPEN_CHAT_NAME).orEmpty() },
+                    // vastutalks://update-application?r=<id>, from a Request info email.
+                    initialUpdateRequest = intent.data
+                        ?.takeIf { it.scheme == "vastutalks" && it.host == "update-application" }
+                        ?.getQueryParameter("r")
+                        ?.takeIf { it.matches(Regex("[A-Za-z0-9_-]{1,64}")) }
                 )
             }
         }

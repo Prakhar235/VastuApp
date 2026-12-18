@@ -16,7 +16,10 @@ data class ExpertDetails(
     val specialty: String,
     val experienceYears: Int,
     val city: String,
-    val bio: String
+    val bio: String,
+    /** Rupees per minute clients pay for a chat / a video call. */
+    val chatRatePerMin: Int = 0,
+    val videoRatePerMin: Int = 0
 )
 
 class UserRepository(
@@ -61,8 +64,12 @@ class UserRepository(
                     experienceYears = expert?.experienceYears ?: 0,
                     city = expert?.city.orEmpty(),
                     bio = expert?.bio.orEmpty(),
-                    isOnline = true,
-                    createdAtMillis = System.currentTimeMillis()
+                    chatRatePerMin = expert?.chatRatePerMin ?: 0,
+                    videoRatePerMin = expert?.videoRatePerMin ?: 0,
+                    isOnline = false,
+                    createdAtMillis = System.currentTimeMillis(),
+                    // Hidden from users until the team approves the application.
+                    pendingReview = true
                 )
                 firestore.collection("experts").document(uid).set(expertProfile).await()
             }
@@ -132,6 +139,19 @@ class UserRepository(
             firestore.collection("users").document(user.uid).update(mapOf("name" to name, "phone" to phone)).await()
             val expertDoc = firestore.collection("experts").document(user.uid)
             if (expertDoc.get().await().exists()) expertDoc.update("name", name).await()
+            Result.success(Unit)
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    /** Expert changes what clients pay per minute, from the Partner app's Services & rates. */
+    suspend fun updateExpertRates(chatRatePerMin: Int, videoRatePerMin: Int): Result<Unit> {
+        val uid = auth.currentUser?.uid ?: return Result.failure(IllegalStateException("No signed-in user"))
+        return try {
+            firestore.collection("experts").document(uid)
+                .update(mapOf("chatRatePerMin" to chatRatePerMin, "videoRatePerMin" to videoRatePerMin))
+                .await()
             Result.success(Unit)
         } catch (e: Exception) {
             Result.failure(e)
@@ -256,7 +276,7 @@ class UserRepository(
             val snapshot = firestore.collection("experts")
                 .get()
                 .await()
-            val experts = snapshot.documents.mapNotNull { it.toObject(ExpertProfile::class.java) }
+            val experts = snapshot.documents.mapNotNull { it.toObject(ExpertProfile::class.java) }.filterNot { it.pendingReview || it.suspended }
             Result.success(experts)
         } catch (e: Exception) {
             Result.failure(e)
@@ -271,7 +291,8 @@ class UserRepository(
                     close(error)
                     return@addSnapshotListener
                 }
-                val experts = snapshot?.documents?.mapNotNull { it.toObject(ExpertProfile::class.java) } ?: emptyList()
+                // Experts still waiting for approval, or suspended by the team, aren't shown to users.
+                val experts = snapshot?.documents?.mapNotNull { it.toObject(ExpertProfile::class.java) }?.filterNot { it.pendingReview || it.suspended } ?: emptyList()
                 trySend(experts)
             }
         awaitClose { registration.remove() }

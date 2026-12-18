@@ -73,7 +73,9 @@ class AuthRepository(
         return try {
             val user = firebaseAuth.signInWithCredential(credential).await().user
                 ?: return Result.failure(IllegalStateException("Phone sign-in returned no user"))
-            if (!user.email.isNullOrBlank()) {
+            // An email but no profile is a sign-up left half-way (email added, never
+            // submitted): let them carry on with it.
+            if (!user.email.isNullOrBlank() && hasProfile(user.uid)) {
                 firebaseAuth.signOut()
                 return Result.failure(Exception("This mobile number is already registered. Sign in instead."))
             }
@@ -81,6 +83,73 @@ class AuthRepository(
         } catch (e: Exception) {
             Result.failure(mapPhoneError(e))
         }
+    }
+
+    private suspend fun hasProfile(uid: String): Boolean =
+        runCatching {
+            com.google.firebase.firestore.FirebaseFirestore.getInstance()
+                .collection("users").document(uid).get().await().exists()
+        }.getOrDefault(true)
+
+    /**
+     * Sign-up's inline email check, on the phone-verified account that's signed
+     * in: adds [email] + [password] to it and emails a verification link. If an
+     * email was added before, a different one gets a link that switches the
+     * account over to it once opened. True if [email] is already verified.
+     */
+    suspend fun startEmailVerification(email: String, password: String, displayName: String): Result<Boolean> {
+        val user = firebaseAuth.currentUser
+            ?: return Result.failure(IllegalStateException("Verify your mobile number first."))
+        val wanted = email.trim()
+        return try {
+            when {
+                user.email.equals(wanted, ignoreCase = true) -> {
+                    runCatching { user.reload().await() }
+                    if (firebaseAuth.currentUser?.isEmailVerified == true) return Result.success(true)
+                    user.sendEmailVerification().await()
+                }
+                user.email.isNullOrBlank() -> {
+                    val linked = linkEmail(wanted, password, displayName).getOrThrow()
+                    if (linked.isEmailVerified) return Result.success(true)
+                }
+                else -> user.verifyBeforeUpdateEmail(wanted).await()
+            }
+            Result.success(false)
+        } catch (e: Exception) {
+            Result.failure(
+                if (e is FirebaseTooManyRequestsException) Exception("Too many emails sent. Wait a few minutes and try again.")
+                else mapAuthError(e)
+            )
+        }
+    }
+
+    /** Re-fetches the account; true once the link for [email] has been opened. */
+    suspend fun isEmailVerified(email: String): Boolean {
+        val user = firebaseAuth.currentUser ?: return false
+        runCatching { user.reload().await() }
+        val now = firebaseAuth.currentUser ?: return false
+        return now.isEmailVerified && now.email.equals(email.trim(), ignoreCase = true)
+    }
+
+    /** Sets the sign-in password and name on the account made during sign-up. */
+    suspend fun finishSignUp(password: String, displayName: String): Result<FirebaseUser> {
+        val user = firebaseAuth.currentUser ?: return Result.failure(IllegalStateException("Verify your mobile number first."))
+        return try {
+            user.updatePassword(password).await()
+            runCatching {
+                user.updateProfile(
+                    com.google.firebase.auth.UserProfileChangeRequest.Builder().setDisplayName(displayName.trim()).build()
+                ).await()
+            }
+            Result.success(user)
+        } catch (e: Exception) {
+            Result.failure(mapAuthError(e))
+        }
+    }
+
+    /** Best-effort verification email to the signed-in user. */
+    suspend fun sendEmailVerification() {
+        runCatching { firebaseAuth.currentUser?.sendEmailVerification()?.await() }
     }
 
     /** Adds email + password to the phone-verified account that's signed in, then emails a verification link. */

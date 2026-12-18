@@ -45,7 +45,9 @@ fun VastuNavGraph(
     initialCallDeepLink: CallDeepLink? = null,
     initialPostId: String? = null,
     /** (uid, name) of the person whose chat to open, from a chat notification. */
-    initialChat: Pair<String, String>? = null
+    initialChat: Pair<String, String>? = null,
+    /** An expert's info request id, from the "Update my application" email link. */
+    initialUpdateRequest: String? = null
 ) {
     val navController = rememberNavController()
 
@@ -121,6 +123,10 @@ fun VastuNavGraph(
                 if (destination == Routes.HOME && initialChat != null) {
                     navController.navigate(Routes.conversation(initialChat.first, initialChat.second))
                 }
+                // "Update my application" email link: signed in or not, go to that screen (it signs in itself).
+                if (initialUpdateRequest != null) {
+                    navController.navigate(Routes.updateApplication(initialUpdateRequest))
+                }
             })
         }
 
@@ -172,6 +178,17 @@ fun VastuNavGraph(
                     navController.navigate(Routes.HOME) { popUpTo(0) { inclusive = true } }
                 },
                 onUseAnotherAccount = ::signOut
+            )
+        }
+
+        composable(Routes.UPDATE_APPLICATION) { entry ->
+            com.vastutalks.app.ui.screens.auth.UpdateApplicationScreen(
+                requestId = entry.arguments?.getString("requestId").orEmpty(),
+                onForgotPassword = { navController.navigate(Routes.FORGOT_PASSWORD) },
+                onDone = {
+                    // Pending applicants aren't kept signed in (same as after applying).
+                    navController.navigate(Routes.EXPERT_SIGN_IN) { popUpTo(0) { inclusive = true } }
+                }
             )
         }
 
@@ -372,19 +389,21 @@ fun VastuNavGraph(
             val callType = CallType.valueOf(backStackEntry.arguments?.getString("callType") ?: CallType.AUDIO.name)
             // Calls to experts are paid: with no free minutes left today and less
             // than a minute's worth in the wallet, offer Add money before ringing.
+            // Each expert sets their own price, so look them up first (null while loading).
             val wallet = com.vastutalks.app.data.billing.Wallet
-            val canAfford = wallet.balance >= wallet.expertRatePerMin
-            val calleeIsExpert by androidx.compose.runtime.produceState<Boolean?>(null, calleeUid, canAfford) {
-                value = if (canAfford) false else com.vastutalks.app.data.repository.UserRepository().getExpert(calleeUid).getOrNull() != null
+            val calleeExpert by androidx.compose.runtime.produceState<Result<com.vastutalks.app.data.model.ExpertProfile?>?>(null, calleeUid) {
+                value = com.vastutalks.app.data.repository.UserRepository().getExpert(calleeUid)
             }
+            val callRate = calleeExpert?.getOrNull()?.callRate
             var placeCall by androidx.compose.runtime.saveable.rememberSaveable { androidx.compose.runtime.mutableStateOf(false) }
-            if (canAfford || calleeIsExpert == false) placeCall = true
+            // Not an expert (or the lookup failed: the server still checks the balance) → just call.
+            if (calleeExpert != null && (callRate == null || wallet.balance >= callRate)) placeCall = true
             if (!placeCall) {
                 Box(Modifier.fillMaxSize().background(androidx.compose.ui.graphics.Color.White))
-                if (calleeIsExpert == true) {
+                if (callRate != null) {
                     com.vastutalks.app.ui.components.AddMoneySheet(
                         onDismiss = { navController.popBackStack() },
-                        message = "Calls with $calleeName are ₹${wallet.expertRatePerMin}/min — add money to call."
+                        message = "Calls with $calleeName are ₹$callRate/min — add money to call."
                     )
                 }
                 return@composable
@@ -417,7 +436,7 @@ fun VastuNavGraph(
                 channelName = channelName,
                 peerName = peerName,
                 callType = callType,
-                onEndCall = { durationSeconds, startTimeMillis ->
+                onEndCall = { durationSeconds, startTimeMillis, cost ->
                     // channelName is "expert-<expertUid>" (see CallSignalingRepository),
                     // so this recovers the expert's uid without needing another nav param.
                     val otherPartyId = channelName.removePrefix("expert-")
@@ -430,7 +449,7 @@ fun VastuNavGraph(
                                 callType = callType.name,
                                 startTimeMillis = startTimeMillis,
                                 durationSeconds = durationSeconds,
-                                cost = 0, // real experts don't have per-minute pricing set up yet
+                                cost = cost, // what this device paid (the client); 0 on the expert's side
                                 channelName = channelName
                             )
                         )

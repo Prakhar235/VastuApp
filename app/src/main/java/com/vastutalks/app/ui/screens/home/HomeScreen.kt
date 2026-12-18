@@ -169,7 +169,19 @@ fun HomeScreen(
     }
 
     var showNotifications by remember { mutableStateOf(false) }
+    if (uiState.role == UserRole.VASTU_EXPERT && uiState.myExpertProfile?.pendingReview == true) {
+        // Not approved yet: no Partner app (and hidden from users) until the team reviews them.
+        val me = uiState.myExpertProfile!!
+        val at = me.createdAtMillis.takeIf { it > 0 } ?: System.currentTimeMillis()
+        LaunchedEffect(me.uid) { com.vastutalks.app.ui.screens.auth.PendingApplication.save(context, me.uid, at, me.name) }
+        ExpertUnderReview(at, onSignOut)
+        return
+    }
     if (uiState.role == UserRole.VASTU_EXPERT) {
+        // Approved: this phone no longer has an application waiting.
+        uiState.myExpertProfile?.uid?.let { uid ->
+            LaunchedEffect(uid) { com.vastutalks.app.ui.screens.auth.PendingApplication.clear(context, uid) }
+        }
         // Experts get the Partner app (design: "Expert App").
         com.vastutalks.app.ui.screens.expert.ExpertAppScreen(
             me = uiState.myExpertProfile,
@@ -303,6 +315,8 @@ internal fun NormalUserHome(
     var toast by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(toast) { if (toast != null) { kotlinx.coroutines.delay(1800); toast = null } }
     var preSessionFor by remember { mutableStateOf<ExpertProfile?>(null) }
+    /** The sheet is for a chat rather than a video call. */
+    var preSessionChat by remember { mutableStateOf(false) }
     val context = androidx.compose.ui.platform.LocalContext.current
 
     val shownExperts = liveExperts.filter { category.matches(it) }
@@ -378,8 +392,8 @@ internal fun NormalUserHome(
                                 expert = expert,
                                 now = now,
                                 onOpen = { onExpertCardClick(expert.uid, expert.name) },
-                                onCall = { preSessionFor = expert },
-                                onChat = { onChatExpert(expert.uid, expert.name) },
+                                onCall = { preSessionChat = false; preSessionFor = expert },
+                                onChat = { preSessionChat = true; preSessionFor = expert },
                                 onToast = { toast = it }
                             )
                         }
@@ -419,11 +433,12 @@ internal fun NormalUserHome(
             com.vastutalks.app.ui.components.PreSessionSheet(
                 expert = expert,
                 now = now,
-                video = true,
+                video = !preSessionChat,
                 onDismiss = { preSessionFor = null },
                 onStart = { share ->
                     preSessionFor = null
-                    startExpertCall(context, share) { onCallExpert(expert.uid, expert.name, CallType.VIDEO) }
+                    if (preSessionChat) onChatExpert(expert.uid, expert.name)
+                    else startExpertCall(context, share) { onCallExpert(expert.uid, expert.name, CallType.VIDEO) }
                 },
                 onSeeOnline = { selectedTab = HomeTab.EXPERTS },
                 onToast = { toast = it }
@@ -687,7 +702,7 @@ private fun ExpertRow(
                     Text(" ${extras.ratingLabel}", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = TextPrimary)
                     Text("  ·  ", fontSize = 12.sp, color = Color(0xFF5B6475))
                     Text(
-                        "₹${com.vastutalks.app.data.billing.Wallet.expertRatePerMin}/min",
+                        "₹${expert.callRate}/min",
                         fontSize = 12.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = TextPrimary
@@ -827,6 +842,28 @@ private fun InfoPill(icon: androidx.compose.ui.graphics.vector.ImageVector, text
         Row(verticalAlignment = Alignment.CenterVertically) {
             Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(12.dp))
             Text(" $text", fontSize = 11.sp, color = TextSecondary, fontWeight = FontWeight.SemiBold)
+        }
+    }
+}
+
+/** Shown to an expert who signed in before their application was approved. */
+@Composable
+private fun ExpertUnderReview(submittedAt: Long, onSignOut: () -> Unit) {
+    Box(Modifier.fillMaxSize().background(Color.White).padding(28.dp), contentAlignment = Alignment.Center) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Text("Application under review", fontSize = 19.sp, fontWeight = FontWeight.Bold, color = TextPrimary)
+            Text(
+                "Thanks for applying. Our team is reviewing your expert profile and will get back to you within 24 working hours. " +
+                    "Clients will see your profile once it's approved.",
+                fontSize = 13.sp, lineHeight = 21.sp, color = Color(0xFF5B6475),
+                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                modifier = Modifier.padding(top = 10.dp)
+            )
+            com.vastutalks.app.ui.screens.auth.ApplicationUnderReviewCard(submittedAt, Modifier.padding(top = 20.dp))
+            Text(
+                "Sign out", color = VastuPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.padding(top = 22.dp).clip(RoundedCornerShape(10.dp)).clickable { onSignOut() }.padding(horizontal = 16.dp, vertical = 10.dp)
+            )
         }
     }
 }

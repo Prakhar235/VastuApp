@@ -15,8 +15,8 @@ android {
         applicationId = "com.vastutalks.app"
         minSdk = 24
         targetSdk = 36
-        versionCode = 12
-        versionName = "1.11"
+        versionCode = 21
+        versionName = "1.20"
 
         // Demo-call AI agent key, read from local.properties (gitignored).
         // NOTE: anything in BuildConfig ships inside the APK and can be

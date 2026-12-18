@@ -30,7 +30,26 @@ sealed interface PhoneStep {
     data class Verified(val phone: String) : PhoneStep
 }
 
+/** Where the sign-up email is in verification (an emailed link, checked inline like the mobile). */
+sealed interface EmailStep {
+    data object Idle : EmailStep
+    data object Sending : EmailStep
+    /** Link sent; waiting for it to be opened. */
+    data class LinkSent(val email: String) : EmailStep
+    data class Verified(val email: String) : EmailStep
+}
+
 /** "98765 43210", "+91 98765 43210" or "919876543210" → "+919876543210"; null if it isn't a usable number. */
+/**
+ * Debug builds only: a mobile number that skips the SMS code and the
+ * "already registered" check, so sign-up can be tested end to end again and
+ * again (each run makes a fresh email/password account). Release builds never
+ * accept it.
+ */
+const val TEST_SIGNUP_PHONE = "+919999999999"
+fun isTestSignupPhone(phone: String?): Boolean =
+    com.vastutalks.app.BuildConfig.DEBUG && phone == TEST_SIGNUP_PHONE
+
 fun normalizeIndianPhone(input: String): String? {
     val digits = input.filter(Char::isDigit)
     return when {
@@ -65,6 +84,59 @@ class AuthViewModel(
     private val _phoneError = MutableStateFlow<String?>(null)
     val phoneError: StateFlow<String?> = _phoneError.asStateFlow()
     private var verificationId: String? = null
+
+    private val _emailStep = MutableStateFlow<EmailStep>(EmailStep.Idle)
+    val emailStep: StateFlow<EmailStep> = _emailStep.asStateFlow()
+    private val _emailError = MutableStateFlow<String?>(null)
+    val emailError: StateFlow<String?> = _emailError.asStateFlow()
+    /** Set once the account is saved: leaving the screen then keeps the session. */
+    private var signUpDone = false
+
+    /**
+     * Emails a verification link for [email]. The password is saved with it, so
+     * the mobile must be verified and the password set first.
+     */
+    fun verifyEmail(email: String, password: String, confirmPassword: String, displayName: String) {
+        _emailError.value = null
+        val trimmed = email.trim()
+        val problem = when {
+            !Regex("^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$").matches(trimmed) -> "Enter a valid email."
+            _phoneStep.value !is PhoneStep.Verified -> "Verify your mobile number first."
+            password.length < 6 -> "Set a password (6+ characters) first. It's saved with your email."
+            password != confirmPassword -> "Passwords don't match."
+            else -> null
+        }
+        if (problem != null) { _emailError.value = problem; return }
+        _emailStep.value = EmailStep.Sending
+        viewModelScope.launch {
+            authRepository.startEmailVerification(trimmed, password, displayName).fold(
+                onSuccess = { verified -> _emailStep.value = if (verified) EmailStep.Verified(trimmed) else EmailStep.LinkSent(trimmed) },
+                onFailure = {
+                    _emailStep.value = EmailStep.Idle
+                    _emailError.value = it.message
+                }
+            )
+        }
+    }
+
+    /** Checks whether the emailed link has been opened yet. */
+    suspend fun checkEmailVerified() {
+        val sent = _emailStep.value as? EmailStep.LinkSent ?: return
+        if (authRepository.isEmailVerified(sent.email)) _emailStep.value = EmailStep.Verified(sent.email)
+    }
+
+    /** The email was edited: it has to be verified again. */
+    fun resetEmail() {
+        _emailError.value = null
+        _emailStep.value = EmailStep.Idle
+    }
+
+    /** Leaving sign-up before it's done: drop the half-made session this screen started. */
+    fun abandonSignUp() {
+        if (signUpDone) return
+        if (_phoneStep.value is PhoneStep.Verified || _emailStep.value !is EmailStep.Idle) authRepository.signOut()
+        else resetPhone()
+    }
     private var resendToken: PhoneAuthProvider.ForceResendingToken? = null
 
     /** Texts a code to [rawPhone]. On most phones Android reads the SMS itself and verifies without typing. */
@@ -75,6 +147,12 @@ class AuthViewModel(
             return
         }
         _phoneError.value = null
+        if (isTestSignupPhone(phone)) {
+            // Test number: no SMS, no Firebase phone account, never "already registered".
+            if (authRepository.currentUser?.email.isNullOrBlank()) authRepository.signOut()
+            _phoneStep.value = PhoneStep.Verified(phone)
+            return
+        }
         val resend = (_phoneStep.value as? PhoneStep.CodeSent)?.takeIf { it.phone == phone }?.let { resendToken }
         _phoneStep.value = PhoneStep.Sending
         val callbacks = object : PhoneAuthProvider.OnVerificationStateChangedCallbacks() {
@@ -196,9 +274,17 @@ class AuthViewModel(
             _uiState.value = AuthUiState(errorMessage = "Verify your mobile number first.")
             return
         }
+        val test = isTestSignupPhone(verified.phone)
+        if (!test && (_emailStep.value as? EmailStep.Verified)?.email?.equals(email.trim(), ignoreCase = true) != true) {
+            _uiState.value = AuthUiState(errorMessage = "Verify your email first.")
+            return
+        }
         _uiState.value = AuthUiState(isLoading = true)
         viewModelScope.launch {
-            val authResult = authRepository.linkEmail(email, password, fullName)
+            val authResult = if (test) {
+                // Test number: no phone-verified session to link to, so make a plain email account.
+                authRepository.signUp(email, password, fullName).onSuccess { authRepository.sendEmailVerification() }
+            } else authRepository.finishSignUp(password, fullName)
             val user = authResult.getOrNull()
             if (user == null) {
                 _uiState.value = AuthUiState(isLoading = false, errorMessage = authResult.exceptionOrNull()?.message)
@@ -212,6 +298,7 @@ class AuthViewModel(
             val profileResult = userRepository.createProfileForNewUser(
                 user.uid, fullName.trim(), email.trim(), role, verified.phone, encodedPhoto, expert
             )
+            signUpDone = true
             _uiState.value = AuthUiState(
                 isLoading = false,
                 errorMessage = profileResult.exceptionOrNull()?.let {

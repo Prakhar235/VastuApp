@@ -39,7 +39,7 @@ object Wallet {
     var expertRatePerMin by mutableStateOf(5)
         private set
     /** The expert's share of each paid minute, in percent (config/billing.expertSharePercent). */
-    var expertSharePercent by mutableStateOf(70)
+    var expertSharePercent by mutableStateOf(75)
         private set
     var freeSecondsPerDay by mutableStateOf(10 * 60)
         private set

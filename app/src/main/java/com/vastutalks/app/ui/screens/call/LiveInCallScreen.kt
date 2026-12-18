@@ -96,7 +96,8 @@ fun LiveInCallScreen(
     channelName: String,
     peerName: String,
     callType: CallType,
-    onEndCall: (durationSeconds: Int, startTimeMillis: Long) -> Unit
+    /** [cost] is what this device paid for the call, in rupees (0 for the expert). */
+    onEndCall: (durationSeconds: Int, startTimeMillis: Long, cost: Int) -> Unit
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
     val expertUid = remember(channelName) { channelName.removePrefix("expert-") }
@@ -113,7 +114,8 @@ fun LiveInCallScreen(
     // the caller's initials (users' profiles are private to them).
     var expert by remember { mutableStateOf<ExpertProfile?>(null) }
     LaunchedEffect(expertUid) {
-        if (!isExpertOnThisDevice) expert = UserRepository().getExpert(expertUid).getOrNull()
+        // Loaded on the expert's side too, for their own price in the earnings summary.
+        expert = UserRepository().getExpert(expertUid).getOrNull()
     }
     val peerPhoto = if (isExpertOnThisDevice) "" else expert?.photo.orEmpty()
     val peerSubtitle = if (isExpertOnThisDevice) "Client" else expert?.displaySpecialty ?: "Vastu Expert"
@@ -164,11 +166,13 @@ fun LiveInCallScreen(
     val remoteLeft by AgoraCallManager.remoteLeft.collectAsState()
     var callEnded by remember { mutableStateOf(false) }
     var onCallEnding: () -> Unit = {}
+    /** Kept up to date from the paid session below, for the call history. */
+    var costSoFar by remember { mutableStateOf(0) }
     fun endCall() {
         if (callEnded) return
         callEnded = true
         onCallEnding()
-        onEndCall(elapsedSeconds, startTimeMillis)
+        onEndCall(elapsedSeconds, startTimeMillis, costSoFar)
     }
     LaunchedEffect(remoteLeft) {
         if (remoteLeft) {
@@ -184,6 +188,7 @@ fun LiveInCallScreen(
         // `expert` is only found when the person called really is an expert (not, say, an expert calling a client back).
         active = !isExpertOnThisDevice && expert != null && remoteUid != null && !callEnded
     )
+    LaunchedEffect(paid.sessionCost) { costSoFar = paid.sessionCost }
     // Out of money: hang up the media now and show the design's "Call Disconnected" card.
     var disconnected by remember { mutableStateOf(false) }
     LaunchedEffect(paid.outOfBalance) {
@@ -216,7 +221,7 @@ fun LiveInCallScreen(
             callId = expertCall?.callId.orEmpty(),
             clientName = peerName,
             durationSeconds = elapsedSeconds,
-            earnedPaise = minutes.toLong() * com.vastutalks.app.data.billing.Wallet.expertRatePerMin * com.vastutalks.app.data.billing.Wallet.expertSharePercent
+            earnedPaise = minutes.toLong() * (expert?.callRate ?: com.vastutalks.app.data.billing.Wallet.expertRatePerMin) * com.vastutalks.app.data.billing.Wallet.expertSharePercent
         )
         com.vastutalks.app.data.model.ExpertActiveCall.call = null
     }
@@ -446,6 +451,8 @@ fun LiveInCallScreen(
             com.vastutalks.app.ui.components.SharedReportSheet(expertCall.callerName, expertCall.sharedReport, onDismiss = { showSharedReport = false })
         }
         if (disconnected) {
+            // As in the design: back to the experts by itself after 3 s.
+            LaunchedEffect(Unit) { kotlinx.coroutines.delay(3_000); endCall() }
             com.vastutalks.app.ui.components.SessionEndedDialog(call = true, durationSeconds = elapsedSeconds, cost = paid.sessionCost, onBack = { endCall() })
         }
     }

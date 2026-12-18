@@ -20,8 +20,12 @@
  * (expertSharePercent) to expertEarnings/{expertUid}, in paise; experts
  * withdraw it with requestPayout (experts.js), paid out by hand.
  *
- * Rates can be changed without a release in Firestore at config/billing:
- *   { agentRatePerMin: 5, expertRatePerMin: 5, freeSecondsPerDay: 600, expertSharePercent: 70 }
+ * Each expert sets their own price per minute (experts/{uid}.videoRatePerMin
+ * and chatRatePerMin, between MIN_RATE and MAX_RATE); experts without one are
+ * billed at expertRatePerMin. A session keeps the price it started at.
+ *
+ * Defaults can be changed without a release in Firestore at config/billing:
+ *   { agentRatePerMin: 5, expertRatePerMin: 5, freeSecondsPerDay: 600, expertSharePercent: 75 }
  */
 const { onCall, HttpsError } = require("firebase-functions/v2/https");
 const logger = require("firebase-functions/logger");
@@ -51,7 +55,10 @@ const TOP_UPS = {
   wallet_5000: 5000 + 750,
 };
 
-const DEFAULTS = { agentRatePerMin: 5, expertRatePerMin: 5, freeSecondsPerDay: 10 * 60, expertSharePercent: 70 };
+const DEFAULTS = { agentRatePerMin: 5, expertRatePerMin: 5, freeSecondsPerDay: 10 * 60, expertSharePercent: 75 };
+/** The prices an expert can set, rupees per minute (same bounds as ExpertProfile.kt). */
+const MIN_RATE = 1;
+const MAX_RATE = 99999; // no real maximum (design); same bound as ExpertProfile.kt
 const MINUTE_MS = 60 * 1000;
 
 const db = () => getFirestore();
@@ -248,7 +255,7 @@ exports.verifyApplePurchase = onCall(async (request) => {
 });
 
 /**
- * billingTick({ sessionId, kind: "agent" | "expert", targetId, label })
+ * billingTick({ sessionId, kind: "agent" | "expert", targetId, label, mode?: "chat" | "video" })
  *   -> { allowed, balance, ratePerMin, freeMinute, freeSecondsLeft, sessionCost, paidForMs }
  *
  * Pays for the next minute of a session. A call while the current minute is
@@ -265,9 +272,10 @@ exports.billingTick = onCall(async (request) => {
   }
   if (kind !== "agent" && kind !== "expert") throw new HttpsError("invalid-argument", "Bad session kind.");
   const label = String(request.data?.label || (kind === "agent" ? "Chat with Anayra" : "Expert call")).slice(0, 60);
+  const mode = request.data?.mode === "chat" ? "chat" : "video";
 
   const config = await billingConfig();
-  const rate = Number(kind === "agent" ? config.agentRatePerMin : config.expertRatePerMin) || 0;
+  const defaultRate = Number(kind === "agent" ? config.agentRatePerMin : config.expertRatePerMin) || 0;
   // Only Anayra has free minutes; time with an expert is paid from the first minute.
   const dailyFree = Number(config.freeSecondsPerDay) || 0;
   const freeTotal = kind === "agent" ? dailyFree : 0;
@@ -286,6 +294,10 @@ exports.billingTick = onCall(async (request) => {
     const wallet = walletSnap.data() || {};
     const session = sessionSnap.data();
     if (session && session.uid !== uid) throw new HttpsError("permission-denied", "Not your session.");
+    // The price this session started at; otherwise the expert's own price for this kind of session.
+    const own = expertSnap?.exists ? Number(expertSnap.get(mode === "chat" ? "chatRatePerMin" : "videoRatePerMin")) : 0;
+    const rate = typeof session?.ratePerMin === "number" ? session.ratePerMin
+      : (Number.isFinite(own) && own > 0 ? Math.min(MAX_RATE, Math.max(MIN_RATE, Math.round(own))) : defaultRate);
 
     let balance = wallet.balance || 0;
     const usedToday = wallet.freeDay === today ? (wallet.freeSecondsUsed || 0) : 0;
@@ -325,7 +337,7 @@ exports.billingTick = onCall(async (request) => {
       updatedAt: FieldValue.serverTimestamp(),
     }, { merge: true });
     tx.set(sessionRef, {
-      uid, kind, label,
+      uid, kind, label, mode, ratePerMin: rate,
       targetId: typeof targetId === "string" ? targetId.slice(0, 128) : null,
       ...(session ? {} : { startedAt: FieldValue.serverTimestamp() }),
       paidUntil,
@@ -350,7 +362,7 @@ exports.billingTick = onCall(async (request) => {
           paise: FieldValue.increment(paise),
           minutes: FieldValue.increment(1),
           clientName: String(request.auth.token?.name || "Client").slice(0, 60),
-          kind: "video",
+          kind: mode,
           ...(sessionCost === 0 ? { createdAt: FieldValue.serverTimestamp(), createdAtMillis: now } : {}),
           updatedAt: FieldValue.serverTimestamp(),
         }, { merge: true });

@@ -59,6 +59,7 @@ import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.vastutalks.app.data.model.CallPricing
 import com.vastutalks.app.data.model.expertDisplayExtrasFor
+import com.vastutalks.app.data.model.ExpertProfile
 import com.vastutalks.app.data.repository.UserRepository
 import com.vastutalks.app.ui.components.ProfileAvatar
 import com.vastutalks.app.ui.screens.home.expertStatusColor
@@ -94,6 +95,8 @@ fun RealExpertProfileScreen(
     // Video Call opens the pre-call sheet (rates, balance, or "offline · notify me"); not while they're on a call.
     val canCall = expert?.isBusyAt(now) == false
     var showPreSession by remember { mutableStateOf(false) }
+    /** The sheet is for a chat (Chat Now) rather than a video call. */
+    var preSessionChat by remember { mutableStateOf(false) }
     var toast by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(toast) { if (toast != null) { delay(1800); toast = null } }
     val context = androidx.compose.ui.platform.LocalContext.current
@@ -160,7 +163,7 @@ fun RealExpertProfileScreen(
 
                     Box(modifier = Modifier.height(14.dp))
                     Text(expertName, fontWeight = FontWeight.Bold, fontSize = 21.sp, color = TextPrimary)
-                    Text(expert?.displaySpecialty ?: "", color = VastuPrimary, fontWeight = FontWeight.Medium, fontSize = 12.25.sp, modifier = Modifier.padding(top = 3.5.dp))
+                    Text(expert?.displaySpecialty ?: "", color = VastuPrimary, fontWeight = FontWeight.Medium, fontSize = 12.25.sp, textAlign = androidx.compose.ui.text.style.TextAlign.Center, modifier = Modifier.padding(top = 3.5.dp))
                     Box(modifier = Modifier.height(10.dp))
                     Row(
                         modifier = Modifier
@@ -184,7 +187,7 @@ fun RealExpertProfileScreen(
                 StatTile(icon = Icons.Outlined.LocationOn, tint = VastuCoral, label = "Location", value = expert?.city?.ifBlank { null } ?: "—", modifier = Modifier.weight(1f))
                 StatTile(
                     icon = Icons.Outlined.AutoAwesome, tint = VastuSun, label = "Rate",
-                    value = "₹${com.vastutalks.app.data.billing.Wallet.expertRatePerMin}/min",
+                    value = expert?.let { "₹${it.callRate}/min" } ?: "—",
                     modifier = Modifier.weight(1f)
                 )
             }
@@ -211,7 +214,7 @@ fun RealExpertProfileScreen(
             }
 
             Box(modifier = Modifier.height(14.dp))
-            TrustCard()
+            TrustCard(expert)
         }
 
         // Bottom actions
@@ -223,19 +226,20 @@ fun RealExpertProfileScreen(
             horizontalArrangement = Arrangement.spacedBy(10.5.dp)
         ) {
             // Chat and calls both work while the expert is offline.
-            CallButton(Icons.AutoMirrored.Outlined.Chat, "Chat Now", filled = true, enabled = true, onClick = onChat, modifier = Modifier.weight(1f))
-            CallButton(Icons.Outlined.Videocam, "Video Call", filled = false, enabled = canCall, onClick = { showPreSession = true }, modifier = Modifier.weight(1f))
+            CallButton(Icons.AutoMirrored.Outlined.Chat, "Chat Now", filled = true, enabled = true, onClick = { preSessionChat = true; showPreSession = true }, modifier = Modifier.weight(1f))
+            CallButton(Icons.Outlined.Videocam, "Video Call", filled = false, enabled = canCall, onClick = { preSessionChat = false; showPreSession = true }, modifier = Modifier.weight(1f))
         }
     }
     expert?.takeIf { showPreSession }?.let { ex ->
         com.vastutalks.app.ui.components.PreSessionSheet(
             expert = ex,
             now = now,
-            video = true,
+            video = !preSessionChat,
             onDismiss = { showPreSession = false },
             onStart = { share ->
                 showPreSession = false
-                com.vastutalks.app.ui.screens.home.startExpertCall(context, share, onCall)
+                if (preSessionChat) onChat()
+                else com.vastutalks.app.ui.screens.home.startExpertCall(context, share, onCall)
             },
             onSeeOnline = onBack,
             onToast = { toast = it }
@@ -305,7 +309,7 @@ internal const val VASTU_DISCLAIMER = "Vastu guidance is traditional and spiritu
 
 /** The design's card under About: verified badge, rate, refund promise and disclaimer. */
 @Composable
-private fun TrustCard() {
+private fun TrustCard(expert: ExpertProfile?) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -329,7 +333,7 @@ private fun TrustCard() {
         }
         Row(Modifier.fillMaxWidth().padding(horizontal = 2.dp)) {
             Text("Chat or video call", fontSize = 13.5.sp, color = TextPrimary, modifier = Modifier.weight(1f))
-            Text("₹${com.vastutalks.app.data.billing.Wallet.expertRatePerMin}/min", fontSize = 13.5.sp, fontWeight = FontWeight.Bold, color = TextPrimary)
+            Text(expert?.let { rateRangeLabel(it) } ?: "—", fontSize = 13.5.sp, fontWeight = FontWeight.Bold, color = TextPrimary)
         }
         Row {
             Icon(Icons.Outlined.Replay, null, tint = Color(0xFF334155), modifier = Modifier.size(16.dp))
@@ -341,4 +345,11 @@ private fun TrustCard() {
             modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Color(0xFFF7F7FB)).padding(horizontal = 12.dp, vertical = 10.dp)
         )
     }
+}
+
+/** "₹30/min", or "₹30–₹40/min" when chat and video are priced differently. */
+internal fun rateRangeLabel(expert: ExpertProfile): String {
+    val lo = minOf(expert.chatRate, expert.callRate)
+    val hi = maxOf(expert.chatRate, expert.callRate)
+    return if (lo == hi) "₹$lo/min" else "₹$lo–₹$hi/min"
 }

@@ -1,5 +1,6 @@
 package com.vastutalks.app.ui.components
 
+import androidx.compose.ui.text.withStyle
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -40,13 +41,27 @@ fun VastuTextField(
     passwordVisible: Boolean = false,
     onTogglePasswordVisibility: (() -> Unit)? = null,
     /** Above 1, the field grows to fit (for longer text like a bio) instead of a single line. */
-    minLines: Int = 1
+    minLines: Int = 1,
+    /** Adds the design's red " *" after the placeholder. */
+    required: Boolean = false,
+    /** Small grey text at the end of the field, e.g. "yrs". */
+    suffix: String? = null
 ) {
     OutlinedTextField(
         value = value,
         onValueChange = onValueChange,
         modifier = (if (minLines > 1) modifier.fillMaxWidth() else modifier.fillMaxWidth().height(52.dp)).keepAboveKeyboard(),
-        placeholder = { Text(placeholder, color = TextHint, fontSize = 14.sp) },
+        placeholder = {
+            Text(
+                androidx.compose.ui.text.buildAnnotatedString {
+                    append(placeholder)
+                    if (required) withStyle(androidx.compose.ui.text.SpanStyle(color = androidx.compose.ui.graphics.Color(0xFFE53E3E), fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold)) { append(" *") }
+                },
+                color = TextHint, fontSize = 14.sp, maxLines = if (minLines > 1) minLines + 1 else 1,
+                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+            )
+        },
+        suffix = suffix?.let { { Text(it, fontSize = 12.sp, color = androidx.compose.ui.graphics.Color(0xFF5B6475)) } },
         leadingIcon = if (leadingIcon == null) null else {
             { Icon(leadingIcon, contentDescription = null, tint = TextHint, modifier = Modifier.size(18.dp)) }
         },

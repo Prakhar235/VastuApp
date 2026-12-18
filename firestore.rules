@@ -2,9 +2,48 @@ rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
 
+    // The admin console (admin/, vastutalks-admin.web.app). Keep this list in
+    // step with ADMIN_EMAILS in admin/config.js. The email must be verified,
+    // so nobody can claim one of these addresses by signing up with it.
+    function isAdmin() {
+      return request.auth != null && request.auth.token.email_verified == true &&
+        request.auth.token.email in ["vastucompanyapp@gmail.com"];
+    }
+
+    // Admin-only: application decisions, checklist and notes (adminReviews),
+    // blocked users (adminFlags). The app never reads these.
+    match /adminReviews/{uid} {
+      allow read, write: if isAdmin();
+    }
+    match /adminFlags/{uid} {
+      allow read, write: if isAdmin();
+    }
+    // "Request info" messages to applicants: the admin creates one and the
+    // onInfoRequested function sends it by email/SMS/WhatsApp and records the result.
+    match /infoRequests/{id} {
+      allow read, create: if isAdmin();
+      // The applicant it was sent to reads it (what was asked) and marks it
+      // answered from the app's Update your application screen.
+      allow read: if request.auth != null && resource.data.uid == request.auth.uid;
+      allow update: if request.auth != null && resource.data.uid == request.auth.uid &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(["respondedAtMillis", "changed"]);
+    }
+
+    // Server-written records the admin console reads for revenue.
+    match /billingSessions/{sessionId} {
+      allow read: if isAdmin();
+    }
+    match /playPurchases/{id} {
+      allow read: if isAdmin();
+    }
+    match /applePurchases/{id} {
+      allow read: if isAdmin();
+    }
+
     // Each user's own profile (role, name, email) — only they can read/write it.
     match /users/{userId} {
       allow read, write: if request.auth != null && request.auth.uid == userId;
+      allow read: if isAdmin();
     }
 
     // Wallet balance, free minutes used today and transactions. Only Cloud
@@ -12,21 +51,21 @@ service cloud.firestore {
     // them; the user can only read their own. billingSessions/, playPurchases/
     // and applePurchases/ are server-only, so no rule opens them.
     match /wallets/{userId} {
-      allow read: if request.auth != null && request.auth.uid == userId;
+      allow read: if (request.auth != null && request.auth.uid == userId) || isAdmin();
       match /transactions/{txnId} {
-        allow read: if request.auth != null && request.auth.uid == userId;
+        allow read: if (request.auth != null && request.auth.uid == userId) || isAdmin();
       }
     }
 
     // An expert's earnings (credited by billingTick) and payout requests (requestPayout): theirs to read, server-written.
     match /expertEarnings/{expertUid} {
-      allow read: if request.auth != null && request.auth.uid == expertUid;
+      allow read: if (request.auth != null && request.auth.uid == expertUid) || isAdmin();
       match /entries/{entryId} {
-        allow read: if request.auth != null && request.auth.uid == expertUid;
+        allow read: if (request.auth != null && request.auth.uid == expertUid) || isAdmin();
       }
     }
     match /payoutRequests/{payoutId} {
-      allow read: if request.auth != null && request.auth.uid == resource.data.expertUid;
+      allow read: if (request.auth != null && request.auth.uid == resource.data.expertUid) || isAdmin();
     }
 
     // Ratings per expert, written only by the rateSession function.
@@ -62,6 +101,8 @@ service cloud.firestore {
       allow read: if request.auth != null && request.auth.uid == userId;
       allow update: if request.auth != null && request.auth.uid == userId &&
         request.resource.data.diff(resource.data).affectedKeys().hasOnly(["read"]);
+      // Approval / rejection / "need more info" messages from the admin console.
+      allow create: if isAdmin();
     }
 
     // The live expert directory. Any signed-in user can read it (that's
@@ -70,9 +111,19 @@ service cloud.firestore {
     // signed up as a Vastu Expert can create one.
     match /experts/{expertUid} {
       allow read: if request.auth != null;
+      // New experts start pending review; only the team (admin console or
+      // Firebase console) can clear pendingReview, suspend an expert or give
+      // them an Expert ID, so an expert can't approve or unsuspend themself.
       allow create: if request.auth != null && request.auth.uid == expertUid &&
-        get(/databases/$(database)/documents/users/$(expertUid)).data.role == "VASTU_EXPERT";
-      allow update, delete: if request.auth != null && request.auth.uid == expertUid;
+        get(/databases/$(database)/documents/users/$(expertUid)).data.role == "VASTU_EXPERT" &&
+        request.resource.data.get("pendingReview", false) == true &&
+        request.resource.data.get("suspended", false) == false &&
+        !("expertId" in request.resource.data);
+      allow update: if request.auth != null && request.auth.uid == expertUid &&
+        !request.resource.data.diff(resource.data).affectedKeys().hasAny(["pendingReview", "suspended", "expertId"]);
+      allow update: if isAdmin() &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(["pendingReview", "suspended", "expertId"]);
+      allow delete: if request.auth != null && request.auth.uid == expertUid;
     }
 
     // Posts by Vastu experts, shown in every user's Posts tab. Any

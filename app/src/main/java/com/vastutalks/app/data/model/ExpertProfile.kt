@@ -45,8 +45,33 @@ data class ExpertProfile(
     val inCallSinceMillis: Long = 0L,
     /** Daily hours they usually take sessions, "HH:mm" (India time), set in the Partner app; blank if not set. */
     val availableFrom: String = "",
-    val availableTo: String = ""
+    val availableTo: String = "",
+    /**
+     * What clients pay this expert per minute, in rupees, set at sign-up and
+     * in the Partner app (0 = not set: the default rate from config/billing).
+     * The server bills calls at [videoRatePerMin] (billingTick), clamped to
+     * [MIN_RATE]..[MAX_RATE].
+     */
+    val chatRatePerMin: Int = 0,
+    val videoRatePerMin: Int = 0,
+    /**
+     * True from sign-up until the team approves the expert (set to false
+     * by hand in the Firebase console, experts/{uid}.pendingReview). While
+     * true they're hidden from users and the Partner app shows "under review".
+     * Experts from before this field have it missing, which reads as approved.
+     */
+    val pendingReview: Boolean = false,
+    /** Set by the team in the admin console: hidden from users while true. Only admins can change it (firestore.rules). */
+    val suspended: Boolean = false
 ) {
+    /** Rupees per minute for a video call with this expert. */
+    @get:Exclude
+    val callRate: Int get() = effectiveRate(videoRatePerMin)
+
+    /** Rupees per minute for a chat with this expert. */
+    @get:Exclude
+    val chatRate: Int get() = effectiveRate(chatRatePerMin)
+
     /**
      * "back 10 AM" / "back tomorrow 10 AM" for an offline expert, from their
      * usual hours; null when they haven't set any.
@@ -74,8 +99,12 @@ data class ExpertProfile(
     /** Can be called at [now]. */
     fun isAvailableAt(now: Long): Boolean = isPresentAt(now) && !isBusyAt(now)
 
+    /** Every specialty the expert picked (stored comma-joined in [specialty]). */
     @get:Exclude
-    val displaySpecialty: String get() = specialty.ifBlank { "Vastu Expert" }
+    val specialties: List<String> get() = specialty.split(",").map { it.trim() }.filter { it.isNotEmpty() }
+
+    @get:Exclude
+    val displaySpecialty: String get() = specialties.joinToString(" · ").ifBlank { "Vastu Expert" }
 
     @get:Exclude
     val displayBio: String get() = bio.ifBlank { "$name hasn't added an introduction yet." }
@@ -89,6 +118,17 @@ data class ExpertProfile(
     }
 
     companion object {
+        /** The prices an expert can set, rupees per minute (same bounds as functions/billing.js). */
+        const val MIN_RATE = 1
+        // The design: "Set any amount; there is no minimum or maximum." Only a sanity bound (5-digit field).
+        const val MAX_RATE = 99_999
+        /** How several specialties are stored in the single [specialty] field. */
+        fun joinSpecialties(list: List<String>): String = list.joinToString(", ")
+        /** An expert's own price if set, else the default rate. */
+        fun effectiveRate(own: Int): Int =
+            if (own > 0) own.coerceIn(MIN_RATE, MAX_RATE)
+            else com.vastutalks.app.data.billing.Wallet.expertRatePerMin
+
         /** 10:00 → "10 AM", 18:30 → "6:30 PM". */
         fun hourLabel(h: Int, m: Int): String {
             val h12 = if (h % 12 == 0) 12 else h % 12

@@ -134,6 +134,10 @@ class ConversationViewModel(savedState: SavedStateHandle) : ViewModel() {
     var otherExpert by mutableStateOf<ExpertProfile?>(null)
         private set
 
+    /** A client chatting with an expert pays the expert's chat fee; experts never pay. */
+    val billable: Boolean
+        get() = otherExpert != null && me.value?.let { it.role != "VASTU_EXPERT" } == true
+
     var input by mutableStateOf("")
     var image by mutableStateOf<Bitmap?>(null)
     var sending by mutableStateOf(false)
@@ -215,6 +219,51 @@ fun ConversationScreen(
         if (messages.isNotEmpty()) listState.animateScrollToItem(messages.size - 1)
     }
 
+    // --- Paying for the chat ------------------------------------------------------
+    // As in the design, a chat with an expert is a session: the expert's chat fee
+    // is charged per minute from the moment it opens until the client leaves
+    // (paused while the app is in the background). An expert who was offline
+    // when it opened (a chat reopened from Messages) isn't there to answer, so
+    // that visit isn't charged.
+    val billable = viewModel.billable
+    val expertUid = viewModel.otherExpert?.uid.orEmpty()
+    val expertThere = remember(viewModel.otherExpert) { viewModel.otherExpert?.isPresentAt(System.currentTimeMillis()) == true }
+    var left by remember { mutableStateOf(false) }
+    val live = billable && expertThere && !left
+    val paid = com.vastutalks.app.data.billing.rememberPaidSession(
+        kind = com.vastutalks.app.data.billing.PaidKind.EXPERT,
+        targetId = expertUid,
+        label = "Chat with ${viewModel.otherName}",
+        active = live,
+        pauseInBackground = true,
+        mode = "chat"
+    )
+    /** Seconds the conversation has been live (billed), for the timer and the summary. */
+    var liveSeconds by remember { mutableStateOf(0) }
+    LaunchedEffect(live) { while (live) { kotlinx.coroutines.delay(1000); liveSeconds++ } }
+    val elapsed = liveSeconds.toLong()
+    var addMoneyOpen by remember { mutableStateOf(false) }
+    var lowDismissed by remember { mutableStateOf(false) }
+    /** Leaving ends the session; with paid time in it, the client is asked to rate it (the design's finishSession). */
+    val finish = {
+        if (!left) {
+            left = true
+            if (live && paid.minutes >= 1) {
+                com.vastutalks.app.ui.components.PendingRating.request = com.vastutalks.app.ui.components.RatingRequest(
+                    sessionId = paid.sessionId,
+                    expertName = viewModel.otherName,
+                    video = false,
+                    durationSeconds = liveSeconds,
+                    cost = paid.sessionCost,
+                    callId = ""
+                )
+            }
+        }
+        onBack()
+    }
+    androidx.activity.compose.BackHandler { finish() }
+
+    Box(Modifier.fillMaxSize()) {
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -231,7 +280,7 @@ fun ConversationScreen(
                 .padding(horizontal = 8.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            IconButton(onClick = onBack) {
+            IconButton(onClick = finish) {
                 Icon(Icons.Filled.ChevronLeft, contentDescription = "Back", tint = TextPrimary)
             }
             ProfileAvatar(otherPhoto, viewModel.otherName, size = 38.5.dp, shape = RoundedCornerShape(14.dp))
@@ -265,12 +314,8 @@ fun ConversationScreen(
             }
         }
 
-        // Session bar: time in this chat, cost (free for now) and the sample wallet.
+        // Session bar: time in this chat, what it has cost and the wallet balance.
         if (viewModel.otherExpert != null) {
-            val started = remember { System.currentTimeMillis() }
-            val elapsed by produceState(0L) {
-                while (true) { value = (System.currentTimeMillis() - started) / 1000; kotlinx.coroutines.delay(1000) }
-            }
             Row(
                 Modifier
                     .fillMaxWidth()
@@ -285,10 +330,14 @@ fun ConversationScreen(
                 Box(Modifier.width(10.5.dp))
                 SessionChip {
                     Text("Cost: ", color = Color.White.copy(alpha = 0.8f), fontSize = 10.5.sp)
-                    Text(if (com.vastutalks.app.data.model.CallPricing.PAID_CALLS) "₹0.00" else "Free", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 12.25.sp)
+                    Text(
+                        "₹${if (live) paid.sessionCost else 0}",
+                        color = Color.White, fontWeight = FontWeight.Bold, fontSize = 12.25.sp
+                    )
                 }
                 Box(Modifier.weight(1f))
-                SessionChip {
+                // Red when the balance is running low, as in the design.
+                SessionChip(if (live && (paid.lowBalance || paid.outOfBalance)) Color(0xCCEF4444) else Color.White.copy(alpha = 0.2f)) {
                     Icon(Icons.Outlined.AccountBalanceWallet, null, tint = Color.White, modifier = Modifier.size(16.dp))
                     Text(" " + com.vastutalks.app.data.model.SampleShop.balanceText, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 12.25.sp)
                 }
@@ -315,7 +364,7 @@ fun ConversationScreen(
             items(messages, key = { it.id }) { MessageBubble(it, mine = it.senderUid == viewModel.myUid) }
         }
 
-        Column(
+        if (!(live && paid.outOfBalance)) Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .shadow(10.dp, RectangleShape, ambientColor = Color(0x0D000000), spotColor = Color(0x0D000000))
@@ -381,6 +430,25 @@ fun ConversationScreen(
             }
         }
     }
+
+    if (live && paid.lowBalance && !lowDismissed && !paid.outOfBalance) {
+        com.vastutalks.app.ui.components.LowBalanceBanner(
+            text = "Your balance is running low. Add credits to continue this session.",
+            onAddCredits = { addMoneyOpen = true },
+            onDismiss = { lowDismissed = true },
+            modifier = Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 118.dp)
+        )
+    }
+    if (addMoneyOpen) com.vastutalks.app.ui.components.AddMoneySheet(onDismiss = { addMoneyOpen = false; lowDismissed = true })
+    // Out of money: the design's "Session Disconnected" card, then back after 3 s.
+    if (live && paid.outOfBalance) {
+        LaunchedEffect(Unit) { kotlinx.coroutines.delay(3_000); finish() }
+        com.vastutalks.app.ui.components.SessionEndedDialog(
+            call = false, durationSeconds = liveSeconds, cost = paid.sessionCost,
+            onBack = { finish() }
+        )
+    }
+    }
 }
 
 @Composable
@@ -424,11 +492,14 @@ private fun MessageBubble(message: ChatMessage, mine: Boolean) {
 }
 
 @Composable
-private fun SessionChip(content: @Composable androidx.compose.foundation.layout.RowScope.() -> Unit) {
+private fun SessionChip(
+    background: Color = Color.White.copy(alpha = 0.2f),
+    content: @Composable androidx.compose.foundation.layout.RowScope.() -> Unit
+) {
     Row(
         Modifier
             .clip(RoundedCornerShape(18.dp))
-            .background(Color.White.copy(alpha = 0.2f))
+            .background(background)
             .padding(horizontal = 12.dp, vertical = 7.dp),
         verticalAlignment = Alignment.CenterVertically,
         content = content

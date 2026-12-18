@@ -147,3 +147,55 @@ exports.requestPayout = onCall(async (request) => {
     return { amountPaise };
   });
 });
+
+/**
+ * expertSignIn — the Partner app's "Expert ID" sign-in tab (design: Expert ID
+ * + password). Takes { expertId, password }, finds the expert the admin gave
+ * that ID (experts/{uid}.expertId, set on approval) and checks the password
+ * against their account. Only when it's right does it return the account's
+ * email, which the app then signs in with as usual — so nobody can turn an
+ * Expert ID into an email address without the password. Any failure gets the
+ * same answer, so it doesn't reveal which IDs exist.
+ */
+exports.expertSignIn = onCall(async (request) => {
+  const expertId = String(request.data?.expertId || "").trim().toUpperCase();
+  const password = String(request.data?.password || "");
+  if (!/^VT-EXP-\d{3,}$/.test(expertId) || !password) {
+    throw new HttpsError("invalid-argument", "Enter your Expert ID and password");
+  }
+  const wrong = () => new HttpsError("permission-denied", "Wrong Expert ID or password");
+
+  const snap = await db().collection("experts").where("expertId", "==", expertId).limit(2).get();
+  if (snap.size !== 1) {
+    if (snap.size > 1) logger.error("Expert ID used by more than one expert", { expertId });
+    throw wrong();
+  }
+  let email;
+  try {
+    email = (await admin.auth().getUser(snap.docs[0].id)).email;
+  } catch (e) {
+    throw wrong();
+  }
+  if (!email) throw wrong();
+
+  const res = await fetch(
+    "https://identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=" + process.env.AUTH_API_KEY,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ email, password, returnSecureToken: false }),
+    }
+  );
+  if (!res.ok) {
+    const reason = (await res.json().catch(() => ({})))?.error?.message || res.status;
+    if (String(reason).startsWith("TOO_MANY_ATTEMPTS")) {
+      throw new HttpsError("resource-exhausted", "Too many attempts. Try again later or use Mobile OTP.");
+    }
+    if (reason === "USER_DISABLED") throw new HttpsError("permission-denied", "This account has been disabled");
+    if (reason !== "INVALID_LOGIN_CREDENTIALS" && reason !== "INVALID_PASSWORD") {
+      logger.warn("expertSignIn password check failed", { reason });
+    }
+    throw wrong();
+  }
+  return { email };
+});

@@ -60,6 +60,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import kotlinx.coroutines.tasks.await
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -200,7 +201,7 @@ fun ExpertAppScreen(
         }
 
         if (incomingCall != null) {
-            RequestSheet(incomingCall, onAccepted = onAccepted, onDecline = onDecline)
+            RequestSheet(incomingCall, ratePerMin = me?.callRate ?: com.vastutalks.app.data.billing.Wallet.expertRatePerMin, onAccepted = onAccepted, onDecline = onDecline)
         }
     }
 
@@ -735,6 +736,15 @@ private fun ProfileTab(
     onOpenNotifications: () -> Unit,
     onSignOut: () -> Unit
 ) {
+    // The Expert ID the team gave on approval (admin console → experts/{uid}.expertId).
+    // Read on its own: it isn't in ExpertProfile, since only admins may write it.
+    val expertId by androidx.compose.runtime.produceState("", me?.uid) {
+        val uid = me?.uid ?: return@produceState
+        value = runCatching {
+            com.google.firebase.firestore.FirebaseFirestore.getInstance().collection("experts").document(uid)
+                .get().await().getString("expertId")
+        }.getOrNull().orEmpty()
+    }
     Column(
         Modifier.statusBarsPadding().padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 24.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
@@ -772,7 +782,8 @@ private fun ProfileTab(
             when {
                 pendingPhoto != null -> "Saving your photo…"
                 photoError != null -> photoError
-                else -> "Expert ID VT-${me?.uid?.take(6)?.uppercase().orEmpty()}"
+                expertId.isNotBlank() -> "Expert ID $expertId"
+                else -> "Expert ID not assigned yet"
             },
             fontSize = 11.5.sp,
             color = if (photoError != null) Danger else Slate
@@ -780,8 +791,11 @@ private fun ProfileTab(
 
         SectionHeader("Services & rates", modifier = Modifier.padding(top = 6.dp))
         WhiteCard(Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
-            ServiceRow(Icons.AutoMirrored.Outlined.Chat, "Chat consultations", divider = false)
-            ServiceRow(Icons.Outlined.Videocam, "Video & audio consultations", divider = true)
+            var ratesOpen by remember { mutableStateOf(false) }
+            // Chats with experts aren't billed yet, so say so next to the chat price.
+            ServiceRow(Icons.AutoMirrored.Outlined.Chat, "Chat consultations", me?.let { "₹${it.chatRate}/min" } ?: "—", divider = false) { ratesOpen = true }
+            ServiceRow(Icons.Outlined.Videocam, "Video consultations", me?.let { "₹${it.callRate}/min" } ?: "—", divider = true) { ratesOpen = true }
+            if (ratesOpen && me != null) RatesDialog(me, onDismiss = { ratesOpen = false })
         }
 
         SectionHeader("About you", action = "Edit", onAction = onEdit, modifier = Modifier.padding(top = 6.dp))
@@ -829,16 +843,16 @@ private fun ProfileTab(
 }
 
 @Composable
-private fun ServiceRow(icon: ImageVector, label: String, divider: Boolean) {
+private fun ServiceRow(icon: ImageVector, label: String, rate: String, divider: Boolean, onClick: () -> Unit) {
     Column {
         if (divider) Box(Modifier.fillMaxWidth().height(1.dp).background(Hairline))
-        Row(Modifier.fillMaxWidth().padding(vertical = 13.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.fillMaxWidth().clickable(onClick = onClick).padding(vertical = 13.dp), verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.size(36.dp).clip(RoundedCornerShape(11.dp)).background(Color(0xFFEEEAFE)), contentAlignment = Alignment.Center) {
                 Icon(icon, null, tint = VastuPrimary, modifier = Modifier.size(18.dp))
             }
             Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
                 Text(label, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = TextPrimary)
-                Text("Free for clients for now", fontSize = 11.sp, color = Slate)
+                Text(rate, fontSize = 11.sp, color = Slate)
             }
             Pill("Active", Color(0xFFECFDF5), Color(0xFF15803D))
         }
@@ -866,6 +880,8 @@ private fun MenuRow(label: String, divider: Boolean, onClick: () -> Unit) {
 @Composable
 private fun RequestSheet(
     call: CallRequest,
+    /** What this expert charges per minute for the call. */
+    ratePerMin: Int,
     onAccepted: (channelName: String, callType: CallType, peerName: String) -> Unit,
     onDecline: () -> Unit
 ) {
@@ -981,7 +997,7 @@ private fun RequestSheet(
                 }
                 Spacer(Modifier.weight(1f))
                 CountdownRing(left)
-                Text("Expires", fontSize = 11.5.sp, color = Slate, modifier = Modifier.padding(start = 8.dp))
+                Text("Auto-declines", fontSize = 11.5.sp, color = Slate, modifier = Modifier.padding(start = 8.dp))
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 val (bg, fg) = tintFor(call.callerName)
@@ -998,7 +1014,7 @@ private fun RequestSheet(
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 Chip(if (isVideo) "Video call" else "Audio call", dark = false)
-                val rate = com.vastutalks.app.data.billing.Wallet.expertRatePerMin
+                val rate = ratePerMin
                 Chip("You earn " + com.vastutalks.app.data.repository.rupeesFromPaise(rate.toLong() * com.vastutalks.app.data.billing.Wallet.expertSharePercent) + "/min", dark = true)
                 if (call.sharedReport.isNotBlank()) Chip("Anayra report shared", dark = false)
             }
@@ -1233,6 +1249,59 @@ private fun dateLabel(millis: Long): String {
         today - DAY_MILLIS -> "Yesterday"
         else -> java.text.SimpleDateFormat("d MMM", java.util.Locale("en", "IN")).format(java.util.Date(millis))
     }
+}
+
+/** The expert's prices per minute for chats and video calls (Services & rates). */
+@Composable
+private fun RatesDialog(me: ExpertProfile, onDismiss: () -> Unit) {
+    val scope = rememberCoroutineScope()
+    val context = LocalContext.current
+    var chat by remember { mutableStateOf(me.chatRate.toString()) }
+    var video by remember { mutableStateOf(me.callRate.toString()) }
+    var saving by remember { mutableStateOf(false) }
+    val share = com.vastutalks.app.data.billing.Wallet.expertSharePercent.coerceIn(0, 100)
+    fun valid(v: String) = (v.toIntOrNull() ?: 0) in ExpertProfile.MIN_RATE..ExpertProfile.MAX_RATE
+    @Composable
+    fun RateField(label: String, value: String, onChange: (String) -> Unit) {
+        androidx.compose.material3.OutlinedTextField(
+            value = value,
+            onValueChange = { onChange(it.filter(Char::isDigit).trimStart('0').take(5)) },
+            singleLine = true,
+            label = { Text(label) },
+            prefix = { Text("₹") },
+            suffix = { Text("/min") },
+            isError = !valid(value),
+            supportingText = {
+                val n = value.toIntOrNull() ?: 0
+                Text(if (valid(value)) "You earn ${com.vastutalks.app.data.repository.rupeesFromPaise(n.toLong() * share)}/min" else "Enter your price per minute")
+            },
+            keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Number),
+            modifier = Modifier.fillMaxWidth()
+        )
+    }
+    androidx.compose.material3.AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Services & rates", fontWeight = FontWeight.Bold) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("What clients pay per minute. A ${100 - share}% platform fee is deducted from your earnings.", fontSize = 13.sp, color = Slate, modifier = Modifier.padding(bottom = 4.dp))
+                RateField("Chat", chat) { chat = it }
+                RateField("Video call", video) { video = it }
+            }
+        },
+        confirmButton = {
+            androidx.compose.material3.TextButton(enabled = !saving && valid(chat) && valid(video), onClick = {
+                saving = true
+                scope.launch {
+                    val result = com.vastutalks.app.data.repository.UserRepository().updateExpertRates(chat.toInt(), video.toInt())
+                    saving = false
+                    if (result.isSuccess) onDismiss()
+                    else android.widget.Toast.makeText(context, "Couldn’t save. Try again.", android.widget.Toast.LENGTH_SHORT).show()
+                }
+            }) { Text(if (saving) "Saving…" else "Save") }
+        },
+        dismissButton = { androidx.compose.material3.TextButton(onClick = onDismiss) { Text("Cancel") } }
+    )
 }
 
 /** Usual working hours, so clients see "Offline · back 10 AM" instead of just "Offline". */

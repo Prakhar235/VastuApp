@@ -9,6 +9,9 @@ object Routes {
     /** The Partner app's sign-in for Vastu experts. */
     const val EXPERT_SIGN_IN = "expert_sign_in"
     const val FORGOT_PASSWORD = "forgot_password"
+    /** An expert updating their application after a Request info email. */
+    const val UPDATE_APPLICATION = "update_application/{requestId}"
+    fun updateApplication(requestId: String) = "update_application/$requestId"
     /** New accounts confirm their email here before Home. */
     const val VERIFY_EMAIL = "verify_email"
     const val HOME = "home"

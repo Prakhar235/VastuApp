@@ -63,6 +63,9 @@ import com.vastutalks.app.ui.theme.Danger
 import com.vastutalks.app.ui.theme.TextPrimary
 import com.vastutalks.app.ui.theme.VastuPrimary
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.tasks.await
+import com.google.firebase.functions.FirebaseFunctions
+import com.google.firebase.functions.FirebaseFunctionsException
 
 /** Dark partner-app gradient used across the expert screens. */
 val PartnerHeroGradient = Brush.linearGradient(listOf(Color(0xFF0B0920), Color(0xFF1E1650), Color(0xFF2E1A5E)))
@@ -72,8 +75,10 @@ private val Slate = Color(0xFF64748B)
 
 /**
  * The design's "Expert sign in" for the Partner app. Experts sign in with
- * a code sent to their registered mobile, or the email and password they
- * applied with. A non-expert account is turned
+ * a code sent to their registered mobile, or the Expert ID the team gave
+ * them on approval (VT-EXP-1024) and the password they chose when applying
+ * (the expertSignIn function swaps the ID for their email once the password
+ * checks out). A non-expert account is turned
  * away with a pointer to the user sign-in.
  */
 @Composable
@@ -89,11 +94,14 @@ fun ExpertSignInScreen(
     var useOtp by remember { mutableStateOf(true) }
     var mobile by remember { mutableStateOf("") }
     var code by remember { mutableStateOf("") }
-    var email by remember { mutableStateOf("") }
+    var expertId by remember { mutableStateOf("") }
+    var lookingUp by remember { mutableStateOf(false) }
     var password by remember { mutableStateOf("") }
     var showPassword by remember { mutableStateOf(false) }
     var checking by remember { mutableStateOf(false) }
     var errorText by remember { mutableStateOf<String?>(null) }
+    /** Signed in while still pending approval: when they applied, for the review countdown. */
+    var pendingSince by remember { mutableStateOf<Long?>(null) }
     val uiState by authViewModel.uiState.collectAsState()
     val scope = rememberCoroutineScope()
 
@@ -108,10 +116,22 @@ fun ExpertSignInScreen(
     fun checkRole() {
         checking = true
         scope.launch {
-            val role = UserRepository().getCurrentUserRole().getOrNull()
+            val repo = UserRepository()
+            val role = repo.getCurrentUserRole().getOrNull()
+            val expert = if (role == UserRole.VASTU_EXPERT)
+                FirebaseAuth.getInstance().currentUser?.uid?.let { repo.getExpert(it).getOrNull() } else null
             checking = false
-            if (role == UserRole.VASTU_EXPERT) onSignedIn()
-            else {
+            if (expert?.pendingReview == true) {
+                FirebaseAuth.getInstance().signOut()
+                // Same "Request submitted" dialog and 24 h countdown as after applying,
+                // and sign-up on this phone now shows "under review" instead of a new application.
+                val at = expert.createdAtMillis.takeIf { it > 0 } ?: System.currentTimeMillis()
+                PendingApplication.save(context, expert.uid, at, expert.name)
+                pendingSince = at
+            } else if (role == UserRole.VASTU_EXPERT) {
+                expert?.uid?.let { PendingApplication.clear(context, it) }
+                onSignedIn()
+            } else {
                 FirebaseAuth.getInstance().signOut()
                 errorText = "This isn't a partner account. Use User sign in instead."
             }
@@ -123,14 +143,36 @@ fun ExpertSignInScreen(
 
     fun signIn() {
         errorText = null
-        if (email.isBlank() || password.isEmpty()) {
-            errorText = "Enter your registered email and password"
+        if (expertId.isBlank() || password.isEmpty()) {
+            errorText = "Enter your Expert ID and password"
             return
         }
-        authViewModel.signIn(email.trim(), password, onSuccess = ::checkRole)
+        lookingUp = true
+        scope.launch {
+            val email = try {
+                val result = FirebaseFunctions.getInstance().getHttpsCallable("expertSignIn")
+                    .call(mapOf("expertId" to expertId.trim().uppercase(), "password" to password)).await()
+                (result.getData() as? Map<*, *>)?.get("email") as? String
+            } catch (e: FirebaseFunctionsException) {
+                errorText = when (e.code) {
+                    FirebaseFunctionsException.Code.INVALID_ARGUMENT,
+                    FirebaseFunctionsException.Code.PERMISSION_DENIED,
+                    FirebaseFunctionsException.Code.RESOURCE_EXHAUSTED -> e.message
+                    FirebaseFunctionsException.Code.UNAVAILABLE -> "No internet connection. Try again."
+                    else -> "Couldn't sign in. Try again."
+                }
+                null
+            } catch (e: Exception) {
+                errorText = "Couldn't sign in. Try again."
+                null
+            }
+            lookingUp = false
+            if (email != null) authViewModel.signIn(email, password, onSuccess = ::checkRole)
+        }
     }
 
     DarkScreenStatusBar()
+    Box(Modifier.fillMaxSize()) {
     Column(
         Modifier
             .fillMaxSize()
@@ -149,11 +191,11 @@ fun ExpertSignInScreen(
                 .padding(start = 24.dp, end = 24.dp, top = 24.dp, bottom = 2.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            // Mobile OTP | Email tabs (the design's second tab is "Expert ID"; partners sign in with the email they applied with).
+            // Mobile OTP | Expert ID tabs, as in the design.
             Row(
                 Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Color(0xFFF1F1F5)).padding(4.dp)
             ) {
-                listOf(true to "Mobile OTP", false to "Email").forEach { (isOtp, label) ->
+                listOf(true to "Mobile OTP", false to "Expert ID").forEach { (isOtp, label) ->
                     val on = useOtp == isOtp
                     Box(
                         Modifier
@@ -215,8 +257,14 @@ fun ExpertSignInScreen(
                     else Text(if (sent) "Verify & sign in" else "Get OTP", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
                 }
             } else Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                FieldLabel("Registered email")
-                VastuTextField(value = email, onValueChange = { email = it }, placeholder = "you@example.com", leadingIcon = null, keyboardType = KeyboardType.Email)
+                FieldLabel("Expert ID")
+                VastuTextField(
+                    value = expertId,
+                    onValueChange = { expertId = it.uppercase().filter { c -> !c.isWhitespace() }.take(14) },
+                    placeholder = "VT-EXP-1024",
+                    leadingIcon = null,
+                    keyboardType = KeyboardType.Ascii
+                )
                 FieldLabel("Password")
                 VastuTextField(
                     value = password,
@@ -241,10 +289,10 @@ fun ExpertSignInScreen(
                         .height(50.dp)
                         .clip(RoundedCornerShape(14.dp))
                         .background(PartnerInk)
-                        .clickable(enabled = !uiState.isLoading && !checking, onClick = ::signIn),
+                        .clickable(enabled = !uiState.isLoading && !checking && !lookingUp, onClick = ::signIn),
                     contentAlignment = Alignment.Center
                 ) {
-                    if (uiState.isLoading || checking) CircularProgressIndicator(color = Color.White, strokeWidth = 2.dp, modifier = Modifier.size(20.dp))
+                    if (uiState.isLoading || checking || lookingUp) CircularProgressIndicator(color = Color.White, strokeWidth = 2.dp, modifier = Modifier.size(20.dp))
                     else Text("Sign in", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
                 }
             }
@@ -292,6 +340,8 @@ fun ExpertSignInScreen(
                 Text("Client details stay private and encrypted", color = Slate, fontSize = 11.sp, fontWeight = FontWeight.Medium)
             }
         }
+    }
+    pendingSince?.let { at -> ApplicationSubmitted(submittedAt = at, onDone = { pendingSince = null }) }
     }
 }
 

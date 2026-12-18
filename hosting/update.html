@@ -1,0 +1,57 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Update your application – Vastu Talks</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; min-height: 100vh; font-family: -apple-system, "Segoe UI", Roboto, Arial, sans-serif; color: #1A202C;
+    background: linear-gradient(160deg, #1E1650 0%, #2D1B69 55%, #4C2A85 100%); display: flex; align-items: center; justify-content: center; padding: 24px 16px; }
+  .card { width: 100%; max-width: 420px; background: #fff; border-radius: 24px; padding: 28px 24px; box-shadow: 0 24px 60px -20px rgba(0,0,0,.45); text-align: center; }
+  .brand { display: inline-flex; align-items: center; gap: 8px; font-weight: 600; font-size: 13px; color: #6C5CE7; margin-bottom: 18px; }
+  .dot { width: 10px; height: 10px; border-radius: 50%; background: #6C5CE7; box-shadow: 0 0 0 4px rgba(108,92,231,.15); }
+  h1 { font-size: 21px; margin: 0 0 8px; }
+  p { font-size: 14px; line-height: 1.55; color: #5B6475; margin: 0 0 18px; }
+  .btn { display: block; width: 100%; height: 50px; line-height: 50px; border-radius: 14px; font-size: 15px; font-weight: 600; text-decoration: none; margin-top: 10px; }
+  .primary { background: #6C5CE7; color: #fff; }
+  .ghost { border: 1.5px solid #6C5CE7; color: #5B4BD6; background: #fff; }
+  .note { font-size: 12.5px; color: #5B6475; margin: 16px 0 0; }
+  .hidden { display: none; }
+</style>
+</head>
+<body>
+<main class="card">
+  <div class="brand"><span class="dot" aria-hidden="true"></span>Vastu Talks</div>
+  <h1>Update your expert application</h1>
+  <p>Your details are already filled in. Change what our team asked for and tap Send.</p>
+
+  <div id="android">
+    <a id="open" class="btn primary" href="#">Open in Vastu Talks</a>
+    <a class="btn ghost" href="https://play.google.com/store/apps/details?id=com.vastutalks.app">Get the app on Google Play</a>
+    <p class="note">Opening on this phone? If nothing happens, install or update the app, then tap this link in the email again.</p>
+  </div>
+
+  <div id="other" class="hidden">
+    <p>Open this link on the Android phone that has the Vastu Talks app, or reply to our email with the details.</p>
+  </div>
+</main>
+<script>
+  // The request id from the email; the app checks it belongs to the signed-in expert.
+  var id = new URLSearchParams(location.search).get("r") || "";
+  var safe = encodeURIComponent(id);
+  var play = "https://play.google.com/store/apps/details?id=com.vastutalks.app";
+  var appLink = "intent://update-application?r=" + safe +
+    "#Intent;scheme=vastutalks;package=com.vastutalks.app;S.browser_fallback_url=" + encodeURIComponent(play) + ";end";
+  if (/android/i.test(navigator.userAgent)) {
+    document.getElementById("open").href = appLink;
+    // Try straight away; the button stays for browsers that block it.
+    setTimeout(function () { location.href = appLink; }, 300);
+  } else {
+    document.getElementById("android").classList.add("hidden");
+    document.getElementById("other").classList.remove("hidden");
+  }
+</script>
+</body>
+</html>

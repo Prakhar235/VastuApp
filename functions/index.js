@@ -341,3 +341,12 @@ const experts = require("./experts");
 exports.onExpertPresence = experts.onExpertPresence;
 exports.rateSession = experts.rateSession;
 exports.requestPayout = experts.requestPayout;
+exports.expertSignIn = experts.expertSignIn;
+
+// Sign-up emails to the team and "Request info" by email/SMS/WhatsApp — see notifications.js.
+const notifications = require("./notifications");
+exports.onUserSignedUp = notifications.onUserSignedUp;
+exports.onExpertApplied = notifications.onExpertApplied;
+exports.onInfoRequested = notifications.onInfoRequested;
+exports.onReviewNotification = notifications.onReviewNotification;
+exports.onInfoResponded = notifications.onInfoResponded;

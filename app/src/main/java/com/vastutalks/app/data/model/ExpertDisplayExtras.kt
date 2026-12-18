@@ -1,12 +1,8 @@
 package com.vastutalks.app.data.model
 
-/**
- * Calls with experts are free for now: prices, the wallet and per-call
- * cost are hidden everywhere. Flip this to show them again once real
- * billing exists.
- */
+/** Calls and chats with experts are paid from the wallet at the expert's own fees. */
 object CallPricing {
-    const val PAID_CALLS = false
+    const val PAID_CALLS = true
 }
 
 /**

@@ -66,7 +66,7 @@ fun PreSessionSheet(
     val scope = rememberCoroutineScope()
     val first = expert.name.removePrefix("Dr. ").substringBefore(' ')
     val online = expert.isPresentAt(now)
-    val perMin = Wallet.expertRatePerMin.coerceAtLeast(1)
+    val perMin = (if (video) expert.callRate else expert.chatRate).coerceAtLeast(1)
     val mins = Wallet.balance / perMin
     val low = mins < 10
     var share by remember { mutableStateOf(true) }
