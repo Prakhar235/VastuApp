@@ -1,0 +1,48 @@
+# Codemagic: builds the iOS app on Codemagic's Macs (latest Xcode) and
+# uploads it to App Store Connect / TestFlight.
+#
+# One-time setup in Codemagic before the first build:
+#   Team settings → Integrations → Developer Portal → Connect, using an
+#   App Store Connect API key (App Store Connect → Users and Access →
+#   Integrations → App Store Connect API, role "App Manager").
+#   Name that key exactly: vastutalks_asc
+workflows:
+  ios-app-store:
+    name: iOS App Store
+    instance_type: mac_mini_m2
+    max_build_duration: 60
+    integrations:
+      app_store_connect: vastutalks_asc
+    environment:
+      xcode: latest
+      ios_signing:
+        distribution_type: app_store
+        bundle_identifier: com.vastucompany.vastutalks
+      vars:
+        XCODE_PROJECT: VastuTalks.xcodeproj
+        XCODE_SCHEME: VastuTalks
+    triggering:
+      events:
+        - push
+      branch_patterns:
+        - pattern: ios
+          include: true
+    scripts:
+      - name: Set up code signing
+        script: xcode-project use-profiles
+      - name: Set a new build number
+        script: |
+          # App Store Connect needs every upload to have a higher build number.
+          sed -i '' "s/CURRENT_PROJECT_VERSION = [0-9]*;/CURRENT_PROJECT_VERSION = $((BUILD_NUMBER + 2));/" "$XCODE_PROJECT/project.pbxproj"
+      - name: Build the .ipa
+        script: |
+          xcode-project build-ipa \
+            --project "$XCODE_PROJECT" \
+            --scheme "$XCODE_SCHEME"
+    artifacts:
+      - build/ios/ipa/*.ipa
+      - /tmp/xcodebuild_logs/*.log
+    publishing:
+      app_store_connect:
+        auth: integration
+        submit_to_testflight: true
