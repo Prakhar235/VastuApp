@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>API_KEY</key>
+	<string>AIzaSyDaZ5aFcz5BTQhJHhKhFEoxiuWGeqRj7-Q</string>
+	<key>GCM_SENDER_ID</key>
+	<string>200990430264</string>
+	<key>PLIST_VERSION</key>
+	<string>1</string>
+	<key>BUNDLE_ID</key>
+	<string>com.vastucompany.vastutalks</string>
+	<key>PROJECT_ID</key>
+	<string>vastu-app-1075f</string>
+	<key>STORAGE_BUCKET</key>
+	<string>vastu-app-1075f.firebasestorage.app</string>
+	<key>IS_ADS_ENABLED</key>
+	<false></false>
+	<key>IS_ANALYTICS_ENABLED</key>
+	<false></false>
+	<key>IS_APPINVITE_ENABLED</key>
+	<true></true>
+	<key>IS_GCM_ENABLED</key>
+	<true></true>
+	<key>IS_SIGNIN_ENABLED</key>
+	<true></true>
+	<key>GOOGLE_APP_ID</key>
+	<string>1:200990430264:ios:330827466b1ab7a3f582cd</string>
+</dict>
+</plist>

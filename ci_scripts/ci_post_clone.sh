@@ -13,6 +13,8 @@ cd "$CI_PRIMARY_REPOSITORY_PATH"
 if [ -n "$GOOGLE_SERVICE_INFO_PLIST_BASE64" ]; then
   echo "$GOOGLE_SERVICE_INFO_PLIST_BASE64" | base64 --decode > VastuTalks/GoogleService-Info.plist
   echo "Wrote VastuTalks/GoogleService-Info.plist"
+elif [ -f VastuTalks/GoogleService-Info.plist ]; then
+  echo "Using VastuTalks/GoogleService-Info.plist from the repo"
 else
   echo "error: GOOGLE_SERVICE_INFO_PLIST_BASE64 is not set — the app would ship without Firebase." >&2
   exit 1
@@ -21,6 +23,8 @@ fi
 if [ -n "$OPENAI_API_KEY" ]; then
   printf 'OPENAI_API_KEY = %s\n' "$OPENAI_API_KEY" > Config/Secrets.xcconfig
   echo "Wrote Config/Secrets.xcconfig"
+elif [ -f Config/Secrets.xcconfig ]; then
+  echo "Using Config/Secrets.xcconfig from the repo"
 else
   echo "warning: OPENAI_API_KEY is not set — Ananya will use canned replies."
 fi
