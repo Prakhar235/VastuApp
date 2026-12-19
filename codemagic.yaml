@@ -6,6 +6,11 @@
 #   App Store Connect API key (App Store Connect → Users and Access →
 #   Integrations → App Store Connect API, role "App Manager").
 #   Name that key exactly: vastutalks_asc
+#   Then Environment variables → add CERTIFICATE_PRIVATE_KEY (Secret) in a
+#   group named app_signing: the RSA key from
+#   ~/Documents/VastuTalks-Signing/codemagic_certificate_key.pem.
+#   Codemagic uses it to create/fetch the App Store certificate and
+#   provisioning profile itself, so nothing has to be uploaded by hand.
 workflows:
   ios-app-store:
     name: iOS App Store
@@ -15,10 +20,10 @@ workflows:
       app_store_connect: vastutalks_asc
     environment:
       xcode: latest
-      ios_signing:
-        distribution_type: app_store
-        bundle_identifier: com.vastucompany.vastutalks
+      groups:
+        - app_signing
       vars:
+        BUNDLE_ID: com.vastucompany.vastutalks
         XCODE_PROJECT: VastuTalks.xcodeproj
         XCODE_SCHEME: VastuTalks
     triggering:
@@ -29,7 +34,15 @@ workflows:
           include: true
     scripts:
       - name: Set up code signing
-        script: xcode-project use-profiles
+        script: |
+          keychain initialize
+          # Creates the App Store certificate and profile on first run,
+          # reuses them afterwards.
+          app-store-connect fetch-signing-files "$BUNDLE_ID" \
+            --type IOS_APP_STORE \
+            --create
+          keychain add-certificates
+          xcode-project use-profiles
       - name: Set a new build number
         script: |
           # App Store Connect needs every upload to have a higher build number.
