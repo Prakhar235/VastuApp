@@ -18,6 +18,8 @@ struct PostCard: View {
     var showComments = false
     var following = false
     var onFollow: (() -> Void)?
+    /// Report / Block for someone else's post (shown as a "•••" menu).
+    var onSafety: ((SafetyRequest) -> Void)?
 
     @State private var confirmDelete = false
 
@@ -51,6 +53,11 @@ struct PostCard: View {
                             .overlay(Capsule().stroke(Color.vastuPrimary, lineWidth: 1))
                     }
                     .buttonStyle(.plain)
+                }
+                if onDelete == nil, let onSafety = onSafety, post.authorUid != Auth.auth().currentUser?.uid {
+                    SafetyMenu(kind: .post, targetUid: post.authorUid, targetName: post.authorName,
+                               text: [post.title, post.text].filter { !$0.isEmpty }.joined(separator: "\n\n"),
+                               postId: post.id, onRequest: onSafety)
                 }
             }
 
@@ -181,8 +188,10 @@ final class PostDetailViewModel: ObservableObject {
         registrations = []
     }
 
-    /// Top-level comments, each followed by its replies.
+    /// Top-level comments, each followed by its replies (none from people this user blocked).
     var threads: [PostComment] {
+        let safety = SafetyStore.shared
+        let comments = comments.filter { !safety.isBlocked($0.authorUid) }
         let replies = Dictionary(grouping: comments.filter { !$0.replyToCommentId.isEmpty }, by: \.replyToCommentId)
         return comments.filter { $0.replyToCommentId.isEmpty }.flatMap { [$0] + (replies[$0.id] ?? []) }
     }
@@ -223,7 +232,10 @@ struct PostDetailView: View {
     let onAuthorTap: (_ uid: String, _ name: String) -> Void
 
     @StateObject private var vm: PostDetailViewModel
+    @ObservedObject private var safety = SafetyStore.shared
     @FocusState private var inputFocused: Bool
+    @State private var safetyRequest: SafetyRequest?
+    @State private var toast: String?
 
     init(postId: String, onBack: @escaping () -> Void, onAuthorTap: @escaping (String, String) -> Void) {
         _vm = StateObject(wrappedValue: PostDetailViewModel(postId: postId))
@@ -241,11 +253,17 @@ struct PostDetailView: View {
                 Spacer()
                 Text("This post has been deleted.").font(.vt(14, .medium)).foregroundColor(.textSecondary)
                 Spacer()
+            case .loaded(let post) where safety.isBlocked(post.authorUid):
+                Spacer()
+                Text("You blocked \(post.authorName), so their posts are hidden.").font(.vt(14, .medium))
+                    .foregroundColor(.textSecondary).multilineTextAlignment(.center).padding(.horizontal, 32)
+                Spacer()
             case .loaded(let post):
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 0) {
                         PostCard(post: post, liked: vm.liked, onLike: { vm.toggleLike() }, onOpen: { inputFocused = true },
-                                 onAuthorTap: { onAuthorTap(post.authorUid, post.authorName) }, showComments: false)
+                                 onAuthorTap: { onAuthorTap(post.authorUid, post.authorName) }, showComments: false,
+                                 onSafety: { safetyRequest = $0 })
                         let threads = vm.threads
                         Text(threads.isEmpty ? "No comments yet — ask \(post.authorName) a question." : "Comments")
                             .font(threads.isEmpty ? .vt(13, .regular) : .vt(15))
@@ -261,7 +279,8 @@ struct PostDetailView: View {
                                     vm.replyingTo = comment
                                     inputFocused = true
                                 },
-                                onDelete: { vm.delete(comment) }
+                                onDelete: { vm.delete(comment) },
+                                onSafety: comment.authorUid == vm.myUid ? nil : { safetyRequest = $0 }
                             )
                         }
                     }
@@ -272,6 +291,8 @@ struct PostDetailView: View {
             }
         }
         .background(Color.surfaceLight.ignoresSafeArea())
+        .safetyDialogs($safetyRequest) { toast = $0 }
+        .toast($toast)
         .onAppear { vm.start() }
         .onDisappear { vm.stop() }
     }
@@ -320,6 +341,8 @@ private struct CommentRow: View {
     let canDelete: Bool
     let onReply: () -> Void
     let onDelete: () -> Void
+    /// Report / Block for someone else's comment.
+    var onSafety: ((SafetyRequest) -> Void)?
 
     var body: some View {
         let isReply = !comment.replyToCommentId.isEmpty
@@ -346,6 +369,10 @@ private struct CommentRow: View {
                     Button("Reply", action: onReply).font(.vt(12)).foregroundColor(.vastuPrimary)
                     if canDelete {
                         Button("Delete", action: onDelete).font(.vt(12)).foregroundColor(.danger)
+                    }
+                    if let onSafety = onSafety {
+                        SafetyMenu(kind: .comment, targetUid: comment.authorUid, targetName: comment.authorName,
+                                   text: comment.text, postId: comment.postId, commentId: comment.id, size: 24, onRequest: onSafety)
                     }
                 }
                 .padding(.leading, 12)

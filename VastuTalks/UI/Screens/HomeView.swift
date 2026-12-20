@@ -345,6 +345,8 @@ private struct NormalUserHome: View {
     @State private var tabIndex = 0
     @State private var category = homeCategories[0]
     @State private var toast: String?
+    @ObservedObject private var safety = SafetyStore.shared
+    @State private var safetyRequest: SafetyRequest?
     @State private var preSessionFor: ExpertProfile?
     /// The sheet is for a chat rather than a video call.
     @State private var preSessionChat = false
@@ -414,20 +416,24 @@ private struct NormalUserHome: View {
                             }
                         }
                     case .posts:
-                        if viewModel.posts.isEmpty {
+                        // Nothing from people this user blocked.
+                        let posts = viewModel.posts.filter { !safety.isBlocked($0.authorUid) }
+                        if posts.isEmpty {
                             Text("No posts yet. Tips and updates from Vastu experts will show up here.")
                                 .font(.vt(12.5, .regular)).foregroundColor(.textSecondary).multilineTextAlignment(.center)
                                 .frame(maxWidth: .infinity).padding(30)
                         } else {
-                            ForEach(viewModel.posts) { post in
+                            ForEach(posts) { post in
                                 PostCard(post: post, liked: viewModel.likedPostIds.contains(post.id),
                                          onLike: { viewModel.toggleLike(post.id) },
                                          onOpen: { AppRouter.shared.push(.postDetail(postId: post.id)) },
                                          onAuthorTap: { AppRouter.shared.push(.expertProfile(uid: post.authorUid, name: post.authorName)) },
                                          following: following.uids.contains(post.authorUid),
-                                         onFollow: { following.toggle(post.authorUid) })
+                                         onFollow: { following.toggle(post.authorUid) },
+                                         onSafety: { safetyRequest = $0 })
                                     .padding(.horizontal, 20).padding(.top, 14)
                             }
+                            .safetyDialogs($safetyRequest) { toast = $0 }
                         }
                     case .store:
                         VastuStore(onToast: { toast = $0 })

@@ -269,3 +269,70 @@ final class NotificationRepository {
         try? await batch.commit()
     }
 }
+
+// MARK: - Report and block
+
+/// "Report" and "Block" on posts, comments and chats (App Store guideline 1.2).
+/// Reports go to contentReports (the onContentReported function emails the
+/// team); blocks are kept at users/{me}/blocked/{uid}. A blocked person's
+/// posts, comments and chats are hidden here, and the Firestore rules stop
+/// them messaging or calling this user.
+final class SafetyStore: ObservableObject {
+    static let shared = SafetyStore()
+
+    enum Kind: String { case post, comment, chat, user }
+
+    static let reasons = ["Spam or scam", "Abusive or harassing", "Hate speech", "Sexual or inappropriate",
+                          "False or misleading", "Something else"]
+
+    /// Blocked uid -> the name they had when blocked.
+    @Published private(set) var blocked: [String: String] = [:]
+
+    private let db = Firestore.firestore()
+    private var authHandle: AuthStateDidChangeListenerHandle?
+    private var registration: ListenerRegistration?
+
+    func start() {
+        guard authHandle == nil else { return }
+        authHandle = Auth.auth().addStateDidChangeListener { [weak self] _, user in self?.listen(user?.uid) }
+    }
+
+    private func listen(_ uid: String?) {
+        registration?.remove()
+        registration = nil
+        DispatchQueue.main.async { self.blocked = [:] }
+        guard let uid = uid else { return }
+        registration = db.collection("users").document(uid).collection("blocked").addSnapshotListener { [weak self] snap, _ in
+            let list = Dictionary((snap?.documents ?? []).map { ($0.documentID, $0.data()["name"] as? String ?? "") },
+                                  uniquingKeysWith: { a, _ in a })
+            DispatchQueue.main.async { self?.blocked = list }
+        }
+    }
+
+    func isBlocked(_ uid: String) -> Bool { blocked[uid] != nil }
+
+    private func blockedRef(_ other: String) throws -> DocumentReference {
+        guard let me = Auth.auth().currentUser?.uid else { throw AppError("Sign in first.") }
+        return db.collection("users").document(me).collection("blocked").document(other)
+    }
+
+    func block(_ uid: String, name: String) async throws {
+        guard !uid.isEmpty, uid != Auth.auth().currentUser?.uid else { return }
+        try await blockedRef(uid).setData(["name": name, "createdAtMillis": millisNow()])
+    }
+
+    func unblock(_ uid: String) async throws {
+        try await blockedRef(uid).delete()
+    }
+
+    func report(_ kind: Kind, reason: String, targetUid: String, targetName: String, text: String = "",
+                postId: String = "", commentId: String = "", chatId: String = "") async throws {
+        guard let me = Auth.auth().currentUser?.uid else { throw AppError("Sign in first.") }
+        try await db.collection("contentReports").addDocument(data: [
+            "uid": me, "kind": kind.rawValue, "reason": reason, "note": "",
+            "targetUid": targetUid, "targetName": targetName, "text": String(text.prefix(5000)),
+            "postId": postId, "commentId": commentId, "chatId": chatId,
+            "createdAtMillis": millisNow(),
+        ])
+    }
+}

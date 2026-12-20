@@ -352,3 +352,131 @@ struct CountBadge: View {
             .background(Circle().fill(Color.danger))
     }
 }
+
+// MARK: - Report and block
+
+/// A Report or Block asked for from a post, comment or chat menu (see SafetyStore).
+struct SafetyRequest: Identifiable {
+    enum Action { case report, block, unblock }
+    let id = UUID()
+    var action: Action
+    var kind: SafetyStore.Kind
+    var targetUid: String
+    var targetName: String
+    var text = ""
+    var postId = ""
+    var commentId = ""
+    var chatId = ""
+}
+
+extension View {
+    /// The report-reason picker and the block / unblock confirmations for `request`;
+    /// the outcome is passed to onMessage for the screen's toast.
+    func safetyDialogs(_ request: Binding<SafetyRequest?>, onMessage: @escaping (String) -> Void) -> some View {
+        modifier(SafetyDialogs(request: request, onMessage: onMessage))
+    }
+}
+
+private struct SafetyDialogs: ViewModifier {
+    @Binding var request: SafetyRequest?
+    let onMessage: (String) -> Void
+
+    private func showing(_ action: SafetyRequest.Action) -> Binding<Bool> {
+        Binding(get: { request?.action == action }, set: { if !$0 { request = nil } })
+    }
+
+    private var name: String { (request?.targetName).flatMap { $0.isEmpty ? nil : $0 } ?? "this person" }
+
+    func body(content: Content) -> some View {
+        content
+            .confirmationDialog("Why are you reporting this?", isPresented: showing(.report), titleVisibility: .visible,
+                                presenting: request) { r in
+                ForEach(SafetyStore.reasons, id: \.self) { reason in
+                    Button(reason) { report(r, reason: reason) }
+                }
+                Button("Cancel", role: .cancel) {}
+            } message: { _ in
+                Text("Our team reviews every report within 24 hours and removes content that breaks our rules.")
+            }
+            .alert("Block \(name)?", isPresented: showing(.block), presenting: request) { r in
+                Button("Cancel", role: .cancel) {}
+                Button("Block", role: .destructive) { block(r) }
+            } message: { _ in
+                Text("You won't see their posts, comments or messages, and they won't be able to message or call you. You can unblock them in Settings.")
+            }
+            .alert("Unblock \(name)?", isPresented: showing(.unblock), presenting: request) { r in
+                Button("Cancel", role: .cancel) {}
+                Button("Unblock") { unblock(r) }
+            } message: { _ in
+                Text("They'll be able to message and call you again.")
+            }
+    }
+
+    private func report(_ r: SafetyRequest, reason: String) {
+        Task { @MainActor in
+            do {
+                try await SafetyStore.shared.report(r.kind, reason: reason, targetUid: r.targetUid, targetName: r.targetName,
+                                                    text: r.text, postId: r.postId, commentId: r.commentId, chatId: r.chatId)
+                onMessage("Thanks for reporting. Our team will review it within 24 hours.")
+            } catch {
+                onMessage("Couldn't send the report: \(error.localizedDescription)")
+            }
+        }
+    }
+
+    private func block(_ r: SafetyRequest) {
+        Task { @MainActor in
+            do {
+                try await SafetyStore.shared.block(r.targetUid, name: r.targetName)
+                onMessage("\(r.targetName.isEmpty ? "They're" : r.targetName + " is") blocked")
+            } catch {
+                onMessage("Couldn't block: \(error.localizedDescription)")
+            }
+        }
+    }
+
+    private func unblock(_ r: SafetyRequest) {
+        Task { @MainActor in
+            do {
+                try await SafetyStore.shared.unblock(r.targetUid)
+                onMessage("Unblocked")
+            } catch {
+                onMessage("Couldn't unblock: \(error.localizedDescription)")
+            }
+        }
+    }
+}
+
+/// The "•••" button with Report and Block for someone else's post, comment or chat.
+struct SafetyMenu: View {
+    let kind: SafetyStore.Kind
+    let targetUid: String
+    let targetName: String
+    var text = ""
+    var postId = ""
+    var commentId = ""
+    var chatId = ""
+    var size: CGFloat = 32
+    let onRequest: (SafetyRequest) -> Void
+    @ObservedObject private var safety = SafetyStore.shared
+
+    private func request(_ action: SafetyRequest.Action) -> SafetyRequest {
+        SafetyRequest(action: action, kind: kind, targetUid: targetUid, targetName: targetName, text: text,
+                      postId: postId, commentId: commentId, chatId: chatId)
+    }
+
+    var body: some View {
+        Menu {
+            Button { onRequest(request(.report)) } label: { Label("Report", systemImage: "flag") }
+            if safety.isBlocked(targetUid) {
+                Button { onRequest(request(.unblock)) } label: { Label("Unblock \(targetName)", systemImage: "hand.raised.slash") }
+            } else {
+                Button(role: .destructive) { onRequest(request(.block)) } label: { Label("Block \(targetName)", systemImage: "hand.raised") }
+            }
+        } label: {
+            Image(systemName: "ellipsis").font(.system(size: 15, weight: .semibold)).foregroundColor(.textSecondary)
+                .frame(width: size, height: size).contentShape(Rectangle())
+        }
+        .accessibilityLabel("More options")
+    }
+}

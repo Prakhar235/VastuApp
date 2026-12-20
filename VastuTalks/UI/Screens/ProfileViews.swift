@@ -560,6 +560,8 @@ private struct SettingsSheet: View {
         return v
     }()
     @State private var confirmClear = false
+    @ObservedObject private var safety = SafetyStore.shared
+    @Environment(\.openURL) private var openURL
 
     private func toggle(_ key: String) {
         let v = !(values[key] ?? false)
@@ -591,6 +593,35 @@ private struct SettingsSheet: View {
                 }
                 .font(.vt(12, .semibold)).foregroundColor(Color(hex: 0xE53E3E))
                 .padding(.horizontal, 10).padding(.vertical, 6)
+            }
+            privacySection
+        }
+    }
+
+    /// Blocked people (with Unblock) and Delete account.
+    @ViewBuilder private var privacySection: some View {
+        Group {
+            Text("Privacy & safety").font(.vt(11, .semibold)).foregroundColor(.textHint).padding(.top, 16)
+            let blocked = safety.blocked.sorted { $0.value.localizedCaseInsensitiveCompare($1.value) == .orderedAscending }
+            if blocked.isEmpty {
+                SettingRow(label: "Blocked people", sub: "No one. Block someone from the ••• menu on their post or chat.", topBorder: false) { EmptyView() }
+            }
+            ForEach(Array(blocked.enumerated()), id: \.element.key) { i, entry in
+                SettingRow(label: entry.value.isEmpty ? "VastuTalks user" : entry.value, sub: "Blocked", topBorder: i > 0) {
+                    Button("Unblock") {
+                        Task { @MainActor in
+                            do { try await safety.unblock(entry.key); onMessage("Unblocked") }
+                            catch { onMessage("Couldn't unblock: \(error.localizedDescription)") }
+                        }
+                    }
+                    .font(.vt(12, .semibold)).foregroundColor(.vastuPrimary)
+                    .padding(.horizontal, 10).padding(.vertical, 6)
+                }
+            }
+            SettingRow(label: "Delete account", sub: "Ask us to delete your account and its data", topBorder: true) {
+                Button("Delete") { openURL(AppLinks.deleteAccount) }
+                    .font(.vt(12, .semibold)).foregroundColor(Color(hex: 0xE53E3E))
+                    .padding(.horizontal, 10).padding(.vertical, 6)
             }
         }
     }

@@ -10,6 +10,7 @@ struct ChatsListView: View {
     @State private var registration: ListenerRegistration?
     /// Chats saved without the other person's name: looked up in the expert directory.
     @State private var lookedUpNames: [String: String] = [:]
+    @ObservedObject private var safety = SafetyStore.shared
     private let repository = ChatRepository()
 
     var body: some View {
@@ -17,7 +18,8 @@ struct ChatsListView: View {
         VStack(spacing: 0) {
             BackHeader(title: "Messages", titleSize: 18, onBack: onBack)
                 .padding(.horizontal, 8).padding(.vertical, 8)
-            if let list = chats {
+            // Chats with people this user blocked are hidden (unblock in Settings).
+            if let list = chats.map({ $0.filter { !safety.isBlocked($0.otherUid(me: myUid)) } }) {
                 if list.isEmpty {
                     Spacer()
                     Text("No messages yet. Open an expert's profile and tap Chat to start a conversation.")
@@ -212,6 +214,8 @@ struct ConversationView: View {
     @StateObject private var vm: ConversationViewModel
     @State private var source: MediaSource?
     @State private var toast: String?
+    @ObservedObject private var safety = SafetyStore.shared
+    @State private var safetyRequest: SafetyRequest?
 
     // --- Paying for the chat ---
     // As in the design, a chat with an expert is a session: the expert's chat fee
@@ -316,9 +320,14 @@ struct ConversationView: View {
                 }
             }
 
-            if !(live && paid.outOfBalance) { composer }
+            if safety.isBlocked(vm.otherUid) {
+                blockedBar
+            } else if !(live && paid.outOfBalance) {
+                composer
+            }
         }
         .background(SoftWashBackground().ignoresSafeArea())
+        .safetyDialogs($safetyRequest) { toast = $0 }
         .toast($toast)
         .mediaPicker($source, onPhoto: { vm.image = $0.image }, onError: { toast = $0 })
         // While this chat is open its messages are read, and don't also pop up as notifications.
@@ -365,9 +374,27 @@ struct ConversationView: View {
                 .padding(.trailing, 8)
                 .accessibilityLabel("Video call")
             }
+            SafetyMenu(kind: .chat, targetUid: vm.otherUid, targetName: vm.otherName,
+                       text: vm.messages.filter { $0.senderUid == vm.otherUid }.suffix(10).map(\.text).joined(separator: "\n"),
+                       chatId: vm.chatId, size: 36) { safetyRequest = $0 }
         }
         .padding(.horizontal, 8).padding(.vertical, 10)
         .background(Color.white.opacity(0.92).shadow(color: .black.opacity(0.08), radius: 8, y: 2).ignoresSafeArea(edges: .top))
+    }
+
+    /// In place of the composer while the other person is blocked.
+    private var blockedBar: some View {
+        VStack(spacing: 8) {
+            Text("You blocked \(vm.otherName). They can't message or call you.")
+                .font(.vt(12.5, .medium)).foregroundColor(.textSecondary).multilineTextAlignment(.center)
+            Button("Unblock") {
+                safetyRequest = SafetyRequest(action: .unblock, kind: .chat, targetUid: vm.otherUid, targetName: vm.otherName)
+            }
+            .font(.vt(13, .semibold)).foregroundColor(.vastuPrimary)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(17.5)
+        .background(Color.white.opacity(0.92).ignoresSafeArea(edges: .bottom))
     }
 
     private var composer: some View {

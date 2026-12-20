@@ -86,6 +86,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate, MessagingDelegate, UNU
         application.registerForRemoteNotifications()
         PushTokens.start()
         Wallet.shared.start()
+        SafetyStore.shared.start()
         ExpertStats.shared.start()
         NotifyWhenOnline.shared.start()
         Task { @MainActor in AppStoreBilling.shared.start() }
