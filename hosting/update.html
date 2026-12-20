@@ -33,8 +33,12 @@
     <p class="note">Opening on this phone? If nothing happens, install or update the app, then tap this link in the email again.</p>
   </div>
 
+  <div id="ios" class="hidden">
+    <a id="open-ios" class="btn primary" href="#">Open in Vastu Talks</a>
+    <p class="note">Opening on this iPhone? If nothing happens, install or update the Vastu Talks app, then tap this link in the email again.</p>
+  </div>
   <div id="other" class="hidden">
-    <p>Open this link on the Android phone that has the Vastu Talks app, or reply to our email with the details.</p>
+    <p>Open this link on the phone that has the Vastu Talks app, or reply to our email with the details.</p>
   </div>
 </main>
 <script>
@@ -48,6 +52,13 @@
     document.getElementById("open").href = appLink;
     // Try straight away; the button stays for browsers that block it.
     setTimeout(function () { location.href = appLink; }, 300);
+  } else if (/iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1)) {
+    // The iPhone app registers the vastutalks:// scheme (Config/Info.plist).
+    var iosLink = "vastutalks://update-application?r=" + safe;
+    document.getElementById("android").classList.add("hidden");
+    document.getElementById("ios").classList.remove("hidden");
+    document.getElementById("open-ios").href = iosLink;
+    setTimeout(function () { location.href = iosLink; }, 300);
   } else {
     document.getElementById("android").classList.add("hidden");
     document.getElementById("other").classList.remove("hidden");

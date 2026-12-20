@@ -45,7 +45,7 @@ const IOS_BUNDLE_ID = "com.vastucompany.vastutalks";
  * real (Production) purchases; until it's filled in only Sandbox/TestFlight
  * purchases can be credited.
  */
-const APPLE_APP_ID = 0;
+const APPLE_APP_ID = 6845352319;
 
 /** Play Console in-app product id -> rupees credited (amount + bonus). Keep in sync with Wallet.kt. */
 const TOP_UPS = {

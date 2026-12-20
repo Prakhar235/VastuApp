@@ -80,6 +80,25 @@ service cloud.firestore {
         && request.resource.data.answer.size() < 6000 && request.resource.data.note.size() < 1000;
     }
 
+    // "Report" on a post, comment, chat or user (Apple guideline 1.2). Users
+    // file them as themselves; onContentReported emails the team; only the
+    // team reads them.
+    match /contentReports/{reportId} {
+      allow create: if request.auth != null && request.auth.uid == request.resource.data.uid
+        && request.resource.data.kind in ["post", "comment", "chat", "user"]
+        && request.resource.data.reason is string && request.resource.data.reason.size() < 200
+        && request.resource.data.get("text", "").size() < 6000
+        && request.resource.data.get("note", "").size() < 1000;
+      allow read: if isAdmin();
+    }
+
+    // People this user has blocked: their chats, messages, calls, posts and
+    // comments are hidden, and they can't message or call this user.
+    match /users/{userId}/blocked/{otherUid} {
+      allow read, write: if request.auth != null && request.auth.uid == userId;
+      allow read: if isAdmin();
+    }
+
     // Per-minute rates and free minutes, shown in the app; edited in the console.
     match /config/billing {
       allow read: if request.auth != null;
@@ -175,7 +194,10 @@ service cloud.firestore {
         allow read: if request.auth != null && request.auth.uid in chatId.split("_");
         allow create: if request.auth != null &&
           request.auth.uid in chatId.split("_") &&
-          request.resource.data.senderUid == request.auth.uid;
+          request.resource.data.senderUid == request.auth.uid &&
+          // Not to someone who has blocked the sender.
+          !exists(/databases/$(database)/documents/users/$(chatId.split("_")[0])/blocked/$(request.auth.uid)) &&
+          !exists(/databases/$(database)/documents/users/$(chatId.split("_")[1])/blocked/$(request.auth.uid));
       }
     }
 
@@ -185,7 +207,8 @@ service cloud.firestore {
     match /callRequests/{callId} {
       allow read: if request.auth != null &&
         (request.auth.uid == resource.data.callerUid || request.auth.uid == resource.data.calleeUid);
-      allow create: if request.auth != null && request.auth.uid == request.resource.data.callerUid;
+      allow create: if request.auth != null && request.auth.uid == request.resource.data.callerUid &&
+        !exists(/databases/$(database)/documents/users/$(request.resource.data.calleeUid)/blocked/$(request.auth.uid));
       allow update: if request.auth != null &&
         (request.auth.uid == resource.data.callerUid || request.auth.uid == resource.data.calleeUid);
     }

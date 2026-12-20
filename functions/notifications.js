@@ -172,6 +172,38 @@ exports.onUserSignedUp = onDocumentCreated(
   }
 );
 
+/**
+ * "Report" on a post, comment, chat or user (Apple guideline 1.2): every report
+ * is emailed to the team, who should act on it within 24 hours (remove the
+ * content, or block the user in the admin console).
+ */
+exports.onContentReported = onDocumentCreated(
+  { document: "contentReports/{reportId}", secrets: [MAIL_APP_PASSWORD] },
+  async (event) => {
+    const r = event.data?.data();
+    if (!r) return;
+    const rows = [
+      ["What", r.kind],
+      ["Reason", r.reason],
+      ["Note", r.note],
+      ["Reported content", r.text],
+      ["Reported user", `${r.targetName || ""} (${r.targetUid || "?"})`],
+      ["Post ID", r.postId],
+      ["Comment ID", r.commentId],
+      ["Chat ID", r.chatId],
+      ["Reported by", r.uid],
+      ["When", when(r.createdAtMillis)],
+      ["Report ID", event.params.reportId],
+    ].filter(([, v]) => v !== undefined && v !== null && v !== "");
+    await sendEmail({
+      to: TEAM_EMAILS,
+      subject: `Report: ${r.kind || "content"} – ${r.reason || "no reason"}`,
+      text: `Someone reported content on Vastu Talks. Please review it within 24 hours.\n\n${detailsText(rows)}`,
+      html: `<p style="font:15px -apple-system,Segoe UI,Roboto,sans-serif">Someone reported content on Vastu Talks. Please review it within 24 hours.</p>${detailsTable(rows)}`,
+    });
+  }
+);
+
 exports.onExpertApplied = onDocumentCreated(
   { document: "experts/{uid}", secrets: [MAIL_APP_PASSWORD] },
   async (event) => {

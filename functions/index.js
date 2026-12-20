@@ -350,3 +350,4 @@ exports.onExpertApplied = notifications.onExpertApplied;
 exports.onInfoRequested = notifications.onInfoRequested;
 exports.onReviewNotification = notifications.onReviewNotification;
 exports.onInfoResponded = notifications.onInfoResponded;
+exports.onContentReported = notifications.onContentReported;
