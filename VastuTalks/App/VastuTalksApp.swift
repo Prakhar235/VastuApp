@@ -94,6 +94,28 @@ final class AppDelegate: NSObject, UIApplicationDelegate, MessagingDelegate, UNU
 
     func application(_ application: UIApplication, didRegisterForRemoteNotificationsWithDeviceToken deviceToken: Data) {
         Messaging.messaging().apnsToken = deviceToken
+        // Phone sign-in: Firebase confirms the app with a silent push to this token.
+        // Swizzling can't see SwiftUI's adapted delegate, so hand it over explicitly.
+        Auth.auth().setAPNSToken(deviceToken, type: .unknown)
+    }
+
+    /// Silent pushes: Firebase phone sign-in's check goes to Auth; the rest to Messaging.
+    func application(_ application: UIApplication, didReceiveRemoteNotification userInfo: [AnyHashable: Any],
+                     fetchCompletionHandler completionHandler: @escaping (UIBackgroundFetchResult) -> Void) {
+        if Auth.auth().canHandleNotification(userInfo) {
+            completionHandler(.noData)
+            return
+        }
+        Messaging.messaging().appDidReceiveMessage(userInfo)
+        completionHandler(.newData)
+    }
+
+    /// The reCAPTCHA fallback for phone sign-in returns through this URL.
+    func application(_ app: UIApplication, open url: URL,
+                     options: [UIApplication.OpenURLOptionsKey: Any] = [:]) -> Bool {
+        if Auth.auth().canHandle(url) { return true }
+        AppRouter.shared.open(url: url)
+        return true
     }
 
     func application(_ application: UIApplication, didFailToRegisterForRemoteNotificationsWithError error: Error) {
