@@ -2,7 +2,8 @@ package com.vastutalks.app.data.ai
 
 import android.graphics.Bitmap
 import android.util.Base64
-import com.vastutalks.app.BuildConfig
+import com.google.android.gms.tasks.Tasks
+import com.google.firebase.auth.FirebaseAuth
 import com.vastutalks.app.data.model.AgentFallbackReplies
 import com.vastutalks.app.data.model.AnanyaAgent
 import kotlinx.coroutines.Dispatchers
@@ -12,6 +13,7 @@ import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
+import java.util.concurrent.TimeUnit
 
 /**
  * One thing the agent draws on her whiteboard. Coordinates are on a
@@ -57,13 +59,13 @@ enum class AgentMode { CALL, CHAT }
  * labels — see ImageMarkup). The shared whiteboard is off for now
  * ([BOARD_ENABLED]).
  *
- * Calls the OpenAI API directly with the key from local.properties
- * (BuildConfig.OPENAI_API_KEY). Falls back to [AgentFallbackReplies] if
- * there's no key or the request fails, so the call never dead-ends.
+ * Calls OpenAI through the openaiProxy Cloud Function (functions/openai.js),
+ * signed with the user's Firebase ID token, so no OpenAI key ships in the
+ * app. Falls back to [AgentFallbackReplies] if nobody is signed in or the
+ * request fails, so the call never dead-ends.
  */
 class VastuAgent(
     private val mode: AgentMode = AgentMode.CALL,
-    private val apiKey: String = BuildConfig.OPENAI_API_KEY,
     private val model: String = MODEL,
     private val visionModel: String = VISION_MODEL
 ) {
@@ -78,7 +80,8 @@ class VastuAgent(
     /** What the agent last said, to spot the mic picking up her own voice. */
     @Volatile private var lastSay: String = ""
 
-    val isConfigured: Boolean get() = apiKey.isNotBlank()
+    /** She can think out loud once someone is signed in: the proxy only answers signed-in users. */
+    val isConfigured: Boolean get() = FirebaseAuth.getInstance().currentUser != null
 
     /** The photo or video frames her marks go on, to save with the conversation. */
     val markableImages: List<Bitmap> get() = markable
@@ -462,7 +465,7 @@ class VastuAgent(
             readTimeout = 45_000
             doOutput = true
             setRequestProperty("Content-Type", contentType)
-            setRequestProperty("Authorization", "Bearer $apiKey")
+            setRequestProperty("Authorization", "Bearer ${idToken()}")
         }
         conn.outputStream.use { it.write(body) }
         val code = conn.responseCode
@@ -470,6 +473,13 @@ class VastuAgent(
             ?.bufferedReader()?.use { it.readText() }.orEmpty()
         if (code !in 200..299) throw IllegalStateException("OpenAI HTTP $code: $text")
         return text
+    }
+
+    /** The signed-in user's Firebase ID token (cached by Firebase, refreshed when near expiry). Runs off the main thread. */
+    private fun idToken(): String {
+        val user = FirebaseAuth.getInstance().currentUser ?: throw IllegalStateException("Not signed in")
+        return Tasks.await(user.getIdToken(false), 15, TimeUnit.SECONDS).token
+            ?: throw IllegalStateException("No ID token")
     }
 
     private fun encode(bitmap: Bitmap, maxSide: Int): String {
@@ -501,9 +511,11 @@ class VastuAgent(
         const val TRANSCRIBE_MODEL = "gpt-4o-mini-transcribe"
         /** Re-transcribes speech that came back in Urdu script; honours `language` strictly. */
         const val HINDI_TRANSCRIBE_MODEL = "whisper-1"
-        private const val ENDPOINT = "https://api.openai.com/v1/chat/completions"
-        private const val TRANSCRIBE_ENDPOINT = "https://api.openai.com/v1/audio/transcriptions"
-        private const val RESPONSES_ENDPOINT = "https://api.openai.com/v1/responses"
+        /** openaiProxy (functions/openai.js) adds the OpenAI key on the server. */
+        private const val PROXY = "https://us-central1-vastu-app-1075f.cloudfunctions.net/openaiProxy"
+        private const val ENDPOINT = "$PROXY/v1/chat/completions"
+        private const val TRANSCRIBE_ENDPOINT = "$PROXY/v1/audio/transcriptions"
+        private const val RESPONSES_ENDPOINT = "$PROXY/v1/responses"
         /** Finds web pages for the links under chat replies (OpenAI's web_search tool). */
         const val WEB_SEARCH_MODEL = "gpt-4.1-mini"
         private const val MAX_HISTORY = 24

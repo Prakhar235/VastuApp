@@ -18,15 +18,8 @@ android {
         versionCode = 21
         versionName = "1.20"
 
-        // Demo-call AI agent key, read from local.properties (gitignored).
-        // NOTE: anything in BuildConfig ships inside the APK and can be
-        // extracted — fine for local demo builds, but route through a
-        // Cloud Function before distributing the app (see functions/).
-        val localProps = Properties().apply {
-            val f = rootProject.file("local.properties")
-            if (f.exists()) f.inputStream().use { load(it) }
-        }
-        buildConfigField("String", "OPENAI_API_KEY", "\"${localProps.getProperty("OPENAI_API_KEY", "")}\"")
+        // The OpenAI key is no longer built into the app: Anayra goes through
+        // the openaiProxy Cloud Function (functions/openai.js).
 
         vectorDrawables {
             useSupportLibrary = true

@@ -351,3 +351,7 @@ exports.onInfoRequested = notifications.onInfoRequested;
 exports.onReviewNotification = notifications.onReviewNotification;
 exports.onInfoResponded = notifications.onInfoResponded;
 exports.onContentReported = notifications.onContentReported;
+
+// Anayra's OpenAI requests, so the key stays out of the apps (openai.js).
+const openai = require("./openai");
+exports.openaiProxy = openai.openaiProxy;
