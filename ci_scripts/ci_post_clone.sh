@@ -6,7 +6,6 @@
 # Workflow environment variables (App Store Connect → Xcode Cloud →
 # workflow → Environment, tick "Secret"):
 #   GOOGLE_SERVICE_INFO_PLIST_BASE64  base64 of VastuTalks/GoogleService-Info.plist
-#   OPENAI_API_KEY                    the key normally in Config/Secrets.xcconfig
 set -e
 cd "$CI_PRIMARY_REPOSITORY_PATH"
 
@@ -20,14 +19,6 @@ else
   exit 1
 fi
 
-if [ -n "$OPENAI_API_KEY" ]; then
-  printf 'OPENAI_API_KEY = %s\n' "$OPENAI_API_KEY" > Config/Secrets.xcconfig
-  echo "Wrote Config/Secrets.xcconfig"
-elif [ -f Config/Secrets.xcconfig ]; then
-  echo "Using Config/Secrets.xcconfig from the repo"
-else
-  echo "warning: OPENAI_API_KEY is not set — Ananya will use canned replies."
-fi
 
 # App Store Connect needs every upload to have a new build number.
 if [ -n "$CI_BUILD_NUMBER" ]; then

@@ -1,3 +1,4 @@
+import FirebaseAuth
 import UIKit
 
 /// One thing the agent draws on her whiteboard (or marks on a photo).
@@ -46,9 +47,10 @@ enum AgentMode { case call, chat }
 /// and to answer by marking up the photo itself (circles, arrows, labels —
 /// see ImageMarkup). The shared whiteboard is off for now (boardEnabled).
 ///
-/// Calls the OpenAI API directly with the key from Secrets.xcconfig
-/// (OPENAI_API_KEY in Info.plist). Falls back to AgentFallbackReplies if
-/// there's no key or the request fails, so the call never dead-ends.
+/// Calls OpenAI through the openaiProxy Cloud Function, signed with the
+/// user's Firebase ID token, so no OpenAI key ships in the app. Falls back to
+/// AgentFallbackReplies if nobody is signed in or the request fails, so the
+/// call never dead-ends.
 actor VastuAgent {
     /// Swap for any newer vision-capable chat model on your account.
     static let model = "gpt-4o-mini"
@@ -62,9 +64,13 @@ actor VastuAgent {
     /// The shared whiteboard is hidden for now; flip this to bring it back (also shows the Board page).
     static let boardEnabled = false
 
-    private static let endpoint = URL(string: "https://api.openai.com/v1/chat/completions")!
-    private static let transcribeEndpoint = URL(string: "https://api.openai.com/v1/audio/transcriptions")!
-    private static let responsesEndpoint = URL(string: "https://api.openai.com/v1/responses")!
+    /// openaiProxy (functions/openai.js in the Android repo) adds the OpenAI key
+    /// on the server, so no key ships in the app; requests carry the user's
+    /// Firebase ID token instead.
+    private static let proxy = "https://us-central1-vastu-app-1075f.cloudfunctions.net/openaiProxy"
+    private static let endpoint = URL(string: proxy + "/v1/chat/completions")!
+    private static let transcribeEndpoint = URL(string: proxy + "/v1/audio/transcriptions")!
+    private static let responsesEndpoint = URL(string: proxy + "/v1/responses")!
     /// Finds web pages for the links under chat replies (OpenAI's web_search tool).
     static let webSearchModel = "gpt-4.1-mini"
     private static let maxCallHistory = 24
@@ -82,9 +88,9 @@ actor VastuAgent {
         var maxSide: CGFloat { self == .low ? 512 : 1024 }
     }
 
-    nonisolated let isConfigured: Bool
+    /// She can think out loud once someone is signed in: the proxy only answers signed-in users.
+    nonisolated var isConfigured: Bool { Auth.auth().currentUser != nil }
     nonisolated let mode: AgentMode
-    private let apiKey: String
     private var history: [[String: Any]] = []
     /// The caller's latest photo, or their latest video's frames, without
     /// the grid — what the agent's marks get drawn on, in later turns too.
@@ -94,10 +100,6 @@ actor VastuAgent {
 
     init(mode: AgentMode = .call) {
         self.mode = mode
-        let key = (Bundle.main.object(forInfoDictionaryKey: "OPENAI_API_KEY") as? String ?? "")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        apiKey = key
-        isConfigured = !key.isEmpty && !key.hasPrefix("$(")
     }
 
     // MARK: Memory
@@ -436,7 +438,9 @@ actor VastuAgent {
         var request = URLRequest(url: url, timeoutInterval: 45)
         request.httpMethod = "POST"
         request.setValue(contentType, forHTTPHeaderField: "Content-Type")
-        request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
+        guard let user = Auth.auth().currentUser else { throw AppError("Not signed in") }
+        let token = try await user.getIDToken()
+        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         request.httpBody = body
         let (data, response) = try await URLSession.shared.data(for: request)
         let code = (response as? HTTPURLResponse)?.statusCode ?? 0

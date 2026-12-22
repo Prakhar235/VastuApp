@@ -56,8 +56,6 @@
 	<string>Vastu Talks uses the compass to tell Ananya which direction your photo or video faces.</string>
 	<key>NSPhotoLibraryAddUsageDescription</key>
 	<string>Vastu Talks saves the whiteboard drawings, photos and videos from your calls with Ananya to your photo library.</string>
-	<key>OPENAI_API_KEY</key>
-	<string>$(OPENAI_API_KEY)</string>
 	<key>UIAppFonts</key>
 	<array>
 		<string>poppins_regular.ttf</string>
