@@ -8,28 +8,41 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.platform.LocalContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import java.util.Locale
 
 /**
- * Thin wrapper around Android's built-in TextToSpeech engine — no
- * extra dependency, no network call required (most devices have an
- * offline-capable TTS engine already installed). This gives the AI
- * agent Ananya an actual spoken voice during AgentInCallScreen instead of
- * just text on screen.
+ * Anayra's spoken voice. She normally speaks with [NaturalVoice], a
+ * human-sounding voice made on the server; when that can't be reached,
+ * the phone's own TextToSpeech engine takes over so she is never silent.
  *
  * Speaks whatever VastuAgent replies; [isSpeaking] lets the call
  * screen pause speech recognition so the agent doesn't hear herself.
  */
-class AgentVoice(private val tts: TextToSpeech?, private val pending: PendingUtterances) {
-    val isSpeaking: Boolean get() = pending.isSpeaking.value
+class AgentVoice(
+    private val natural: NaturalVoice,
+    private val tts: TextToSpeech?,
+    private val pending: PendingUtterances
+) {
+    val isSpeaking: Boolean get() = natural.isSpeaking || pending.isSpeaking.value
     val isReady: Boolean get() = tts != null
 
     fun speak(reply: String) {
-        if (tts == null) return
         val text = reply.replace("**", "") // highlighting is for the chat; don't read it out
         // Hindi replies are in Devanagari, which the English voice can't read.
         val isHindi = text.any { it in 'ऀ'..'ॿ' }
+        natural.speak(text, isHindi) { rest ->
+            speakOnDevice(rest, isHindi)
+            delay(300) // the engine is marked as speaking a moment later
+            snapshotFlow { pending.isSpeaking.value }.first { !it }
+        }
+    }
+
+    private fun speakOnDevice(text: String, isHindi: Boolean) {
+        if (tts == null) return
         val hindiResult = if (isHindi) tts.setLanguage(HINDI) else null
         if (hindiResult == null || hindiResult < TextToSpeech.LANG_AVAILABLE) useEnglish(tts)
         android.util.Log.d("AgentVoice", "speak hindi=$isHindi setLanguage(hi)=$hindiResult engine=${tts.defaultEngine}")
@@ -40,6 +53,7 @@ class AgentVoice(private val tts: TextToSpeech?, private val pending: PendingUtt
     }
 
     fun stop() {
+        natural.stop()
         tts?.stop()
         pending.clear()
     }
@@ -107,6 +121,7 @@ fun rememberAgentVoice(): AgentVoice {
     val context = LocalContext.current
     val ttsHolder = remember { mutableStateOf<TextToSpeech?>(null) }
     val pending = remember { PendingUtterances() }
+    val natural = remember { NaturalVoice() }
 
     DisposableEffect(Unit) {
         val instance = arrayOfNulls<TextToSpeech>(1)
@@ -131,10 +146,11 @@ fun rememberAgentVoice(): AgentVoice {
             }
         }, GOOGLE_TTS)
         onDispose {
+            natural.release()
             instance[0]?.stop()
             instance[0]?.shutdown()
         }
     }
 
-    return remember(ttsHolder.value) { AgentVoice(ttsHolder.value, pending) }
+    return remember(ttsHolder.value) { AgentVoice(natural, ttsHolder.value, pending) }
 }

@@ -355,3 +355,7 @@ exports.onContentReported = notifications.onContentReported;
 // Anayra's OpenAI requests, so the key stays out of the apps (openai.js).
 const openai = require("./openai");
 exports.openaiProxy = openai.openaiProxy;
+
+// Anayra's natural speaking voice (voice.js).
+const voice = require("./voice");
+exports.anayraVoice = voice.anayraVoice;
