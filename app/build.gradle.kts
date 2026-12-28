@@ -15,8 +15,8 @@ android {
         applicationId = "com.vastutalks.app"
         minSdk = 24
         targetSdk = 36
-        versionCode = 22
-        versionName = "1.21"
+        versionCode = 23
+        versionName = "1.22"
 
         // The OpenAI key is no longer built into the app: Anayra goes through
         // the openaiProxy Cloud Function (functions/openai.js).
