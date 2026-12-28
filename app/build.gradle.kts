@@ -88,6 +88,9 @@ dependencies {
     implementation("com.google.firebase:firebase-functions-ktx")
     implementation("com.google.firebase:firebase-messaging-ktx")
 
+    // WorkManager — sends chat messages written offline (notifications/OfflineMessageWorker.kt)
+    implementation("androidx.work:work-runtime-ktx:2.10.0")
+
     // Google Play Billing — wallet top-ups (data/billing/PlayBilling.kt)
     implementation("com.android.billingclient:billing-ktx:8.0.0")
 

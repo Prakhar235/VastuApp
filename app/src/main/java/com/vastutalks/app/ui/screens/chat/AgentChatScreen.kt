@@ -102,6 +102,7 @@ import com.vastutalks.app.ui.components.agentScreenBackground
 import com.vastutalks.app.ui.components.CallTones
 import com.vastutalks.app.ui.components.CapturedPhoto
 import com.vastutalks.app.ui.components.CapturedVideo
+import com.vastutalks.app.data.net.Connectivity
 import com.vastutalks.app.ui.components.ChatSender
 import com.vastutalks.app.ui.components.DarkScreenStatusBar
 import com.vastutalks.app.ui.components.PhotoReviewSheet
@@ -153,6 +154,9 @@ class AgentChatViewModel(application: Application) : AndroidViewModel(applicatio
             if (saved != null && saved.messages.isNotEmpty()) {
                 show(saved)
                 isLoaded = true
+                // Questions she never got to (the chat was closed while offline): answer them now.
+                saved.messages.takeLastWhile { it.sender == ChatSender.USER && it.image == null }
+                    .forEach { m -> ask(m.text) { agent.reply(m.text) } }
             } else {
                 isLoaded = true
                 ask { agent.greet() }
@@ -294,6 +298,10 @@ class AgentChatViewModel(application: Application) : AndroidViewModel(applicatio
     private val _spokenReplies = kotlinx.coroutines.flow.MutableSharedFlow<String>(extraBufferCapacity = 4)
     val spokenReplies: kotlinx.coroutines.flow.SharedFlow<String> = _spokenReplies
 
+    /** True while a question is held back because there's no internet. */
+    var waitingForInternet by mutableStateOf(false)
+        private set
+
     /**
      * Runs one agent turn at a time, posting her reply (and marked photo) to
      * the chat. Every reply is also handed to [spokenReplies] to be read aloud.
@@ -305,6 +313,14 @@ class AgentChatViewModel(application: Application) : AndroidViewModel(applicatio
         viewModelScope.launch {
             try {
                 turnLock.withLock {
+                    if (generation != chatGeneration) return@withLock
+                    // Offline: keep the question and answer it when the internet is back (the greeting has a canned one).
+                    // Stops waiting if the chat is started afresh, so its greeting isn't held up.
+                    while (question != null && !Connectivity.online.value && generation == chatGeneration) {
+                        waitingForInternet = true
+                        kotlinx.coroutines.delay(500)
+                    }
+                    waitingForInternet = false
                     if (generation != chatGeneration) return@withLock
                     val turn = request()
                     if (generation == chatGeneration) {
@@ -453,10 +469,15 @@ fun AgentChatScreen(
                 ChatHeader(onBack = onBack)
             }
             FreeMinutesBar(paid)
+            val offline by com.vastutalks.app.ui.components.rememberIsOffline()
+            com.vastutalks.app.ui.components.OfflineStrip(
+                offline,
+                tr("You're offline. ${AnanyaAgent.NAME} will reply when you're back online.", "आप ऑफ़लाइन हैं। ऑनलाइन आते ही ${AnanyaAgent.NAME_HI} जवाब देंगी।")
+            )
             Box(Modifier.weight(1f)) {
                 DesignAgentChat(
                     viewModel = viewModel,
-                    isTyping = viewModel.pendingTurns > 0,
+                    isTyping = viewModel.pendingTurns > 0 && !viewModel.waitingForInternet,
                     recorder = recorder,
                     transcribing = viewModel.transcribing,
                     speaking = voice.isSpeaking,

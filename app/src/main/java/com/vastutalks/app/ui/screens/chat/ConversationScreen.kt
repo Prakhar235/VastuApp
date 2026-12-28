@@ -6,6 +6,7 @@ import com.vastutalks.app.ui.components.softWashBackground
 import com.vastutalks.app.ui.theme.Poppins
 import com.vastutalks.app.ui.theme.PrimaryButtonGradient
 import com.vastutalks.app.ui.theme.TextPrimary
+import android.app.Application
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import androidx.compose.foundation.Image
@@ -75,16 +76,20 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.SavedStateHandle
-import androidx.lifecycle.ViewModel
+import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.vastutalks.app.data.model.ChatMessage
 import com.vastutalks.app.data.model.ExpertProfile
 import com.vastutalks.app.data.model.UserProfile
+import com.vastutalks.app.data.net.Connectivity
 import com.vastutalks.app.data.repository.ChatRepository
 import com.vastutalks.app.data.repository.ProfilePhotos
 import com.vastutalks.app.data.repository.UserRepository
+import com.vastutalks.app.notifications.OfflineMessageWorker
+import com.vastutalks.app.ui.components.OfflineStrip
 import com.vastutalks.app.ui.components.ProfileAvatar
+import com.vastutalks.app.ui.components.rememberIsOffline
 import com.vastutalks.app.ui.components.rememberPhotoCapture
 import com.vastutalks.app.ui.components.rememberPhotoPicker
 import com.vastutalks.app.ui.theme.Danger
@@ -106,7 +111,7 @@ import java.util.Date
 import java.util.Locale
 
 /** One chat between the signed-in user and [otherUid] (a user or an expert). */
-class ConversationViewModel(savedState: SavedStateHandle) : ViewModel() {
+class ConversationViewModel(application: Application, savedState: SavedStateHandle) : AndroidViewModel(application) {
     private val chats = ChatRepository()
     private val users = UserRepository()
     val otherUid: String = checkNotNull(savedState["otherUid"])
@@ -146,6 +151,7 @@ class ConversationViewModel(savedState: SavedStateHandle) : ViewModel() {
         private set
 
     init {
+        val openedOffline = !Connectivity.online.value
         viewModelScope.launch {
             otherExpert = users.getExpert(otherUid).getOrNull()
             if (otherName.isBlank()) otherName = otherExpert?.name.orEmpty()
@@ -153,6 +159,18 @@ class ConversationViewModel(savedState: SavedStateHandle) : ViewModel() {
                 otherName = runCatching { chats.listenMyChats().first() }.getOrNull()
                     ?.firstOrNull { it.id == chatId }?.names?.get(otherUid).orEmpty()
                     .ifBlank { "VastuTalks user" }
+            }
+            // Opened offline: what's known about the expert is old (or missing). Whether
+            // they're there, and so whether the chat is paid, is settled once online.
+            if (openedOffline) {
+                // From the server, not the old copy kept on the phone; a few tries, as it takes a moment to settle.
+                for (attempt in 1..10) {
+                    Connectivity.online.first { it }
+                    val fresh = users.getExpert(otherUid, com.google.firebase.firestore.Source.SERVER)
+                    fresh.getOrNull()?.let { otherExpert = it }
+                    if (fresh.isSuccess) break
+                    kotlinx.coroutines.delay(2_000)
+                }
             }
         }
     }
@@ -180,9 +198,19 @@ class ConversationViewModel(savedState: SavedStateHandle) : ViewModel() {
                 text = text,
                 image = picture
             ).fold(
-                onSuccess = {
-                    input = ""
-                    image = null
+                onSuccess = { queued ->
+                    // It's in the chat now (marked as waiting until the server has it).
+                    if (input == text) input = ""
+                    if (image === picture) image = null
+                    if (!Connectivity.online.value) {
+                        OfflineMessageWorker.schedule(getApplication(), myUid, chatId, queued.id, otherName)
+                    }
+                    queued.delivery.addOnFailureListener {
+                        // Refused by the server, so it's gone from the chat: give the text back.
+                        error = "Couldn't send: ${it.message}"
+                        if (input.isBlank()) input = text
+                        if (image == null) image = picture
+                    }
                 },
                 onFailure = { error = "Couldn't send: ${it.message}" }
             )
@@ -214,8 +242,10 @@ fun ConversationScreen(
         ChatRepository.openChatId = viewModel.chatId
         onDispose { if (ChatRepository.openChatId == viewModel.chatId) ChatRepository.openChatId = null }
     }
+    val offline by rememberIsOffline()
+    // Not while offline: it would be queued, and later clear the count of messages not seen yet.
+    LaunchedEffect(messages.size, offline) { if (!offline) viewModel.markRead() }
     LaunchedEffect(messages.size) {
-        viewModel.markRead()
         if (messages.isNotEmpty()) listState.animateScrollToItem(messages.size - 1)
     }
 
@@ -238,9 +268,9 @@ fun ConversationScreen(
         pauseInBackground = true,
         mode = "chat"
     )
-    /** Seconds the conversation has been live (billed), for the timer and the summary. */
+    /** Seconds the conversation has been live (billed, so not while offline), for the timer and the summary. */
     var liveSeconds by remember { mutableStateOf(0) }
-    LaunchedEffect(live) { while (live) { kotlinx.coroutines.delay(1000); liveSeconds++ } }
+    LaunchedEffect(live, offline) { while (live && !offline) { kotlinx.coroutines.delay(1000); liveSeconds++ } }
     val elapsed = liveSeconds.toLong()
     var addMoneyOpen by remember { mutableStateOf(false) }
     var lowDismissed by remember { mutableStateOf(false) }
@@ -343,6 +373,8 @@ fun ConversationScreen(
                 }
             }
         }
+
+        OfflineStrip(offline, "You're offline. Messages will be sent when you're back online.")
 
         LazyColumn(
             state = listState,
@@ -480,12 +512,19 @@ private fun MessageBubble(message: ChatMessage, mine: Boolean) {
                 if (message.text.isNotBlank()) {
                     Text(message.text, fontSize = 12.25.sp, lineHeight = 20.sp, color = if (mine) Color.White else TextPrimary, fontWeight = if (mine) FontWeight.Medium else FontWeight.Normal)
                 }
-                Text(
-                    SimpleDateFormat("h:mm a", Locale.getDefault()).format(Date(message.createdAtMillis)),
-                    fontSize = 10.5.sp,
-                    color = if (mine) Color.White.copy(alpha = 0.7f) else TextSecondary,
-                    modifier = Modifier.padding(top = 5.dp)
-                )
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 5.dp)) {
+                    Text(
+                        SimpleDateFormat("h:mm a", Locale.getDefault()).format(Date(message.createdAtMillis)),
+                        fontSize = 10.5.sp,
+                        color = if (mine) Color.White.copy(alpha = 0.7f) else TextSecondary
+                    )
+                    if (mine && message.pending) {
+                        Icon(
+                            Icons.Outlined.Schedule, contentDescription = "Waiting to send",
+                            tint = Color.White.copy(alpha = 0.7f), modifier = Modifier.padding(start = 4.dp).size(12.dp)
+                        )
+                    }
+                }
             }
         }
     }

@@ -1,8 +1,10 @@
 package com.vastutalks.app.data.repository
 
 import android.graphics.Bitmap
+import com.google.android.gms.tasks.Task
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.MetadataChanges
 import com.google.firebase.firestore.Query
 import com.google.firebase.firestore.SetOptions
 import com.vastutalks.app.data.model.Chat
@@ -48,12 +50,13 @@ class ChatRepository(
         val registration = chats().document(chatId).collection("messages")
             .orderBy("createdAtMillis", Query.Direction.ASCENDING)
             .limitToLast(limit)
-            .addSnapshotListener { snapshot, error ->
+            // Metadata too, so a waiting message updates once the server has it.
+            .addSnapshotListener(MetadataChanges.INCLUDE) { snapshot, error ->
                 if (error != null) {
                     close(error)
                     return@addSnapshotListener
                 }
-                trySend(snapshot?.documents?.mapNotNull { it.toObject(ChatMessage::class.java) } ?: emptyList())
+                trySend(snapshot?.documents?.mapNotNull { it.toObject(ChatMessage::class.java)?.copy(pending = it.metadata.hasPendingWrites()) } ?: emptyList())
             }
         awaitClose { registration.remove() }
     }
@@ -62,6 +65,10 @@ class ChatRepository(
      * Sends a message to [otherUid], creating the chat on the first one.
      * [me] / [other] are (name, photo) pairs; [other]'s photo may be blank
      * when it isn't known (users' profiles are private).
+     *
+     * Returns as soon as the message is queued on the phone, without waiting
+     * for the server, so it works offline too: Firestore keeps it (also if
+     * the app is closed) and sends it once there's internet.
      */
     suspend fun send(
         otherUid: String,
@@ -69,7 +76,7 @@ class ChatRepository(
         other: Pair<String, String>,
         text: String,
         image: Bitmap?
-    ): Result<Unit> {
+    ): Result<QueuedMessage> {
         val uid = myUid ?: return Result.failure(IllegalStateException("No signed-in user"))
         return try {
             val encoded = image?.let { withContext(Dispatchers.Default) { ProfilePhotos.encodePostImage(it) } }.orEmpty()
@@ -82,7 +89,7 @@ class ChatRepository(
             val photos = mutableMapOf(uid to me.second)
             if (other.second.isNotBlank()) photos[otherUid] = other.second
 
-            firestore.batch().apply {
+            val delivery = firestore.batch().apply {
                 set(
                     chatRef,
                     mapOf(
@@ -96,12 +103,15 @@ class ChatRepository(
                     SetOptions.merge()
                 )
                 set(messageRef, ChatMessage(messageRef.id, uid, text.trim(), encoded, now))
-            }.commit().await()
-            Result.success(Unit)
+            }.commit()
+            Result.success(QueuedMessage(messageRef.id, delivery))
         } catch (e: Exception) {
             Result.failure(e)
         }
     }
+
+    /** A message saved on the phone; [delivery] finishes when the server accepts or refuses it. */
+    class QueuedMessage(val id: String, val delivery: Task<Void>)
 
     /** Clears the signed-in user's unread count for [chatId] (when they open it). */
     suspend fun markRead(chatId: String) {

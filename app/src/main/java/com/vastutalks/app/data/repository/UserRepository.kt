@@ -226,9 +226,9 @@ class UserRepository(
         }
     }
 
-    suspend fun getExpert(uid: String): Result<ExpertProfile?> {
+    suspend fun getExpert(uid: String, source: com.google.firebase.firestore.Source = com.google.firebase.firestore.Source.DEFAULT): Result<ExpertProfile?> {
         return try {
-            Result.success(firestore.collection("experts").document(uid).get().await().toObject(ExpertProfile::class.java))
+            Result.success(firestore.collection("experts").document(uid).get(source).await().toObject(ExpertProfile::class.java))
         } catch (e: Exception) {
             Result.failure(e)
         }

@@ -515,6 +515,7 @@ private fun InCallChat(peerUid: String, peerName: String, onClose: () -> Unit) {
         factory = androidx.lifecycle.viewmodel.viewModelFactory {
             initializer {
                 ConversationViewModel(
+                    checkNotNull(this[androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.APPLICATION_KEY]),
                     androidx.lifecycle.SavedStateHandle(
                         mapOf("otherUid" to peerUid, "otherName" to java.net.URLEncoder.encode(peerName.ifBlank { "Chat" }, "UTF-8"))
                     )

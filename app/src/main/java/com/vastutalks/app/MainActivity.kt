@@ -19,6 +19,20 @@ class MainActivity : ComponentActivity() {
         /** Set by a chat notification: open the chat with this person after Splash. */
         const val EXTRA_OPEN_CHAT_UID = "open_chat_uid"
         const val EXTRA_OPEN_CHAT_NAME = "open_chat_name"
+
+        /** The app is on screen, so it shows its own "You're back online" instead of a notification. */
+        @Volatile var isVisible = false
+            private set
+    }
+
+    override fun onStart() {
+        super.onStart()
+        isVisible = true
+    }
+
+    override fun onStop() {
+        isVisible = false
+        super.onStop()
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -52,6 +66,7 @@ class MainActivity : ComponentActivity() {
                         android.widget.Toast.makeText(this@MainActivity, it, android.widget.Toast.LENGTH_LONG).show()
                     }
                 }
+                androidx.compose.foundation.layout.Box {
                 VastuNavGraph(
                     initialCallDeepLink = deepLink,
                     initialPostId = intent.getStringExtra(EXTRA_OPEN_POST_ID),
@@ -62,6 +77,10 @@ class MainActivity : ComponentActivity() {
                         ?.getQueryParameter("r")
                         ?.takeIf { it.matches(Regex("[A-Za-z0-9_-]{1,64}")) }
                 )
+                com.vastutalks.app.ui.components.BackOnlineNotice(
+                    androidx.compose.ui.Modifier.align(androidx.compose.ui.Alignment.TopCenter)
+                )
+                }
             }
         }
     }

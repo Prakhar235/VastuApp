@@ -16,6 +16,7 @@ const val MESSAGES_CHANNEL_ID = "messages"
 class VastuApplication : Application() {
     override fun onCreate() {
         super.onCreate()
+        com.vastutalks.app.data.net.Connectivity.start(this)
         com.vastutalks.app.data.ai.AgentLanguagePref.init(this)
         com.vastutalks.app.data.model.SampleShop.init(this)
         com.vastutalks.app.data.billing.Wallet.start()

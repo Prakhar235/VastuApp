@@ -1,5 +1,7 @@
 package com.vastutalks.app.data.model
 
+import com.google.firebase.firestore.Exclude
+
 /**
  * A one-to-one conversation between a user and an expert, stored at
  * chats/{id} where id is the two uids sorted and joined with "_" (see
@@ -31,5 +33,7 @@ data class ChatMessage(
     val text: String = "",
     /** Optional photo, base64 JPEG (see ProfilePhotos.encodePostImage); blank if none. */
     val image: String = "",
-    val createdAtMillis: Long = 0L
+    val createdAtMillis: Long = 0L,
+    /** Still on this phone, waiting to reach the server. Never stored. */
+    @get:Exclude val pending: Boolean = false
 )
