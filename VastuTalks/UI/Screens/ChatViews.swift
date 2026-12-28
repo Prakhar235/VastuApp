@@ -115,6 +115,9 @@ final class ConversationViewModel: ObservableObject {
     @Published private(set) var chatPhoto = ""
     /// Set if the other person is an expert (then calls are offered too).
     @Published private(set) var otherExpert: ExpertProfile?
+    /// The expert's details came from the server, not an old copy kept on the phone:
+    /// only then is it known whether they're there, and so whether the chat is paid.
+    @Published private(set) var expertConfirmed = false
     @Published var input = ""
     @Published var image: UIImage?
     @Published private(set) var sending = false
@@ -161,9 +164,32 @@ final class ConversationViewModel: ObservableObject {
         if let r = users.listenMyProfile({ [weak self] profile in
             Task { @MainActor in self?.me = profile }
         }) { registrations.append(r) }
-        Task {
-            otherExpert = try? await users.getExpert(otherUid)
-            if otherName.isEmpty, let name = otherExpert?.name, !name.isEmpty { otherName = name }
+        let openedOffline = !Connectivity.shared.online
+        Task { [weak self, users, otherUid] in
+            let expert = try? await users.getExpert(otherUid)
+            self?.loaded(expert, confirmed: !openedOffline)
+            guard openedOffline else { return }
+            // Opened offline: look again once there's internet (a few tries, as it takes a moment to settle).
+            var tries = 0
+            while tries < 10, self?.started == true {
+                try? await Task.sleep(nanoseconds: 2_000_000_000)
+                guard Connectivity.shared.online else { continue }
+                tries += 1
+                if let fresh = try? await users.getExpert(otherUid, fromServer: true) {
+                    self?.loaded(fresh, confirmed: true)
+                    return
+                }
+            }
+        }
+    }
+
+    private func loaded(_ expert: ExpertProfile?, confirmed: Bool) {
+        if let expert = expert {
+            otherExpert = expert
+            if confirmed { expertConfirmed = true }
+        }
+        if otherName.isEmpty || otherName == "VastuTalks user" {
+            if let name = otherExpert?.name, !name.isEmpty { otherName = name }
             if otherName.isEmpty { otherName = "VastuTalks user" }
         }
     }
@@ -175,6 +201,8 @@ final class ConversationViewModel: ObservableObject {
     }
 
     func markRead() {
+        // Not while offline: it would be queued, and later clear the count of messages not seen yet.
+        guard Connectivity.shared.online else { return }
         Task { await chats.markRead(chatId: chatId) }
     }
 
@@ -192,15 +220,29 @@ final class ConversationViewModel: ObservableObject {
         let picture = image
         Task {
             do {
-                try await chats.send(otherUid: otherUid, me: (profile.name, profile.photo),
-                                     other: (otherName == "VastuTalks user" ? "" : otherName, otherExpert?.photo ?? ""), text: text, image: picture)
-                input = ""
-                image = nil
+                let id = try await chats.send(otherUid: otherUid, me: (profile.name, profile.photo),
+                                     other: (otherName == "VastuTalks user" ? "" : otherName, otherExpert?.photo ?? ""), text: text, image: picture) { [weak self] refusal in
+                    Task { @MainActor in self?.refused(refusal, text: text, picture: picture) }
+                }
+                // It's in the chat now (marked as waiting until the server has it).
+                if input == text { input = "" }
+                if image === picture { image = nil }
+                if !Connectivity.shared.online {
+                    OfflineOutbox.shared.add(uid: myUid, chatId: chatId, messageId: id, otherUid: otherUid,
+                                             otherName: otherName == "VastuTalks user" ? "" : otherName)
+                }
             } catch {
                 self.error = "Couldn't send: \(error.localizedDescription)"
             }
             sending = false
         }
+    }
+
+    /// Refused by the server, so it's gone from the chat: give the text back.
+    private func refused(_ refusal: Error, text: String, picture: UIImage?) {
+        error = "Couldn't send: \(refusal.localizedDescription)"
+        if input.isEmpty { input = text }
+        if image == nil { image = picture }
     }
 }
 
@@ -215,6 +257,7 @@ struct ConversationView: View {
     @State private var source: MediaSource?
     @State private var toast: String?
     @ObservedObject private var safety = SafetyStore.shared
+    @ObservedObject private var net = Connectivity.shared
     @State private var safetyRequest: SafetyRequest?
 
     // --- Paying for the chat ---
@@ -227,7 +270,7 @@ struct ConversationView: View {
     /// Whether the expert was online when the chat opened; nil until they've loaded.
     @State private var expertThere: Bool?
     @State private var left = false
-    /// Seconds the conversation has been live (billed), for the timer and the summary.
+    /// Seconds the conversation has been live (billed, so not while offline), for the timer and the summary.
     @State private var liveSeconds = 0
     @State private var addMoneyOpen = false
     @State private var lowDismissed = false
@@ -280,11 +323,12 @@ struct ConversationView: View {
                     .task { try? await Task.sleep(nanoseconds: 3_000_000_000); finish() }
             }
         }
-        .onChange(of: vm.otherExpert) { expert in
-            if expertThere == nil, let expert = expert { expertThere = expert.isPresent(at: millisNow()) }
+        .onChange(of: vm.expertConfirmed) { confirmed in
+            if confirmed, expertThere == nil, let expert = vm.otherExpert { expertThere = expert.isPresent(at: millisNow()) }
         }
+        .onChange(of: net.offline) { offline in if !offline { vm.markRead() } }
         .onChange(of: live) { paid.setActive($0) }
-        .onReceive(ticker) { _ in if live && !paid.outOfBalance { liveSeconds += 1 } }
+        .onReceive(ticker) { _ in if live && !paid.outOfBalance && !net.offline { liveSeconds += 1 } }
         .onDisappear { paid.stop() }
     }
 
@@ -296,6 +340,8 @@ struct ConversationView: View {
                 SessionBar(elapsed: liveSeconds, cost: live ? paid.sessionCost : 0,
                            low: live && (paid.lowBalance || paid.outOfBalance))
             }
+
+            OfflineStrip(text: "You're offline. Messages will be sent when you're back online.")
 
             ScrollViewReader { proxy in
                 ScrollView {
@@ -512,7 +558,13 @@ private struct MessageBubble: View {
                         .lineSpacing(4)
                         .fixedSize(horizontal: false, vertical: true)
                 }
-                Text(time).font(.vt(10.5, .regular)).foregroundColor(mine ? .white.opacity(0.7) : .textSecondary).padding(.top, 5)
+                HStack(spacing: 4) {
+                    Text(time).font(.vt(10.5, .regular))
+                    if mine && message.pending {
+                        Image(systemName: "clock").font(.system(size: 9.5)).accessibilityLabel("Waiting to send")
+                    }
+                }
+                .foregroundColor(mine ? .white.opacity(0.7) : .textSecondary).padding(.top, 5)
             }
             .padding(.horizontal, 14).padding(.vertical, 10.5)
             .background(

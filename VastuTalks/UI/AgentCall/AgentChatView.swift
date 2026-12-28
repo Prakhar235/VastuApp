@@ -19,6 +19,9 @@ import SwiftUI
 final class AgentChatViewModel: ObservableObject {
     @Published private(set) var messages: [AgentChatMessage] = []
     @Published private(set) var pendingTurns = 0
+    /// True while a question is held back because there's no internet.
+    @Published private(set) var waitingForInternet = false
+    var isTyping: Bool { pendingTurns > 0 && !waitingForInternet }
     @Published var input = ""
     /// False until the saved chat has been read, so nothing typed gets mixed into it.
     @Published private(set) var isLoaded = false
@@ -57,6 +60,9 @@ final class AgentChatViewModel: ObservableObject {
             if let saved = saved, !saved.messages.isEmpty {
                 await show(saved)
                 isLoaded = true
+                // Questions she never got to (the chat was closed while offline): answer them now.
+                let trailing = saved.messages.reversed().prefix { $0.sender == .user && $0.image == nil }.reversed()
+                for m in trailing { ask(m.text) { [agent] in await agent.reply(m.text) } }
             } else {
                 isLoaded = true
                 ask(nil) { [agent] in await agent.greet() }
@@ -151,15 +157,23 @@ final class AgentChatViewModel: ObservableObject {
     private func ask(_ question: String?, _ request: @escaping () async -> AgentTurn) {
         let generation = chatGeneration
         pendingTurns += 1
-        enqueue { [self] in
-            if generation == chatGeneration {
+        enqueue { [weak self] in
+            // Offline: keep the question and answer it when the internet is back (the greeting has a
+            // canned one). Gives up if the chat is closed (it's asked again next time) or started afresh.
+            while question != nil, !Connectivity.shared.online, self?.chatGeneration == generation {
+                self?.waitingForInternet = true
+                try? await Task.sleep(nanoseconds: 500_000_000)
+            }
+            guard let self = self else { return }
+            self.waitingForInternet = false
+            if generation == self.chatGeneration {
                 let turn = await request()
-                if generation == chatGeneration {
-                    add(turn.chatText, .agent, image: turn.markedPhoto, sources: turn.sources, question: question ?? "")
-                    spokenReplies.send(turn.chatText)
+                if generation == self.chatGeneration {
+                    self.add(turn.chatText, .agent, image: turn.markedPhoto, sources: turn.sources, question: question ?? "")
+                    self.spokenReplies.send(turn.chatText)
                 }
             }
-            pendingTurns -= 1
+            self.pendingTurns -= 1
         }
     }
 
@@ -331,6 +345,8 @@ struct AgentChatView: View {
                 ChatHeader(onBack: onBack)
                     .background(Color.white.opacity(0.8).shadow(color: .black.opacity(0.1), radius: 8, y: 2).ignoresSafeArea(edges: .top))
                 FreeMinutesBar(session: paid)
+                OfflineStrip(text: tr("You're offline. \(AnanyaAgent.name) will reply when you're back online.",
+                                      "आप ऑफ़लाइन हैं। ऑनलाइन आते ही \(AnanyaAgent.nameHi) जवाब देंगी।"))
                 ZStack(alignment: .bottom) {
                     messagesAndComposer
                     // Out of free minutes and balance: the composer is covered until money is added.
@@ -420,13 +436,13 @@ struct AgentChatView: View {
                         ForEach(vm.messages) { m in
                             messageRow(m).id(m.id)
                         }
-                        if vm.pendingTurns > 0 { TypingRow().id(-1) }
+                        if vm.isTyping { TypingRow().id(-1) }
                     }
                     .padding(17.5)
                 }
                 .scrollDismissesKeyboard(.interactively)
                 .onChange(of: vm.messages.count) { _ in scrollToEnd(proxy) }
-                .onChange(of: vm.pendingTurns) { _ in scrollToEnd(proxy) }
+                .onChange(of: vm.isTyping) { _ in scrollToEnd(proxy) }
                 .onAppear { scrollToEnd(proxy, animated: false) }
             }
             composer
@@ -465,7 +481,7 @@ struct AgentChatView: View {
     }
 
     private func scrollToEnd(_ proxy: ScrollViewProxy, animated: Bool = true) {
-        let target: Int? = vm.pendingTurns > 0 ? -1 : vm.messages.last?.id
+        let target: Int? = vm.isTyping ? -1 : vm.messages.last?.id
         guard let id = target else { return }
         if animated { withAnimation { proxy.scrollTo(id, anchor: .bottom) } } else { proxy.scrollTo(id, anchor: .bottom) }
     }
@@ -509,7 +525,7 @@ struct AgentChatView: View {
 
     private var composer: some View {
         VStack(spacing: 0) {
-            if vm.pendingTurns == 0 { quickPrompts }
+            if !vm.isTyping { quickPrompts }
             if vm.transcribing { transcribingBanner }
             if recorder.isRecording {
                 RecordingBanner(recorder: recorder)

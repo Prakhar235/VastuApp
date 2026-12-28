@@ -334,8 +334,9 @@ final class UserRepository {
             .updateData(["inCall": inCall, "inCallSinceMillis": millisNow()])
     }
 
-    func getExpert(_ uid: String) async throws -> ExpertProfile? {
-        try await db.collection("experts").document(uid).getDocument().data().map(ExpertProfile.init(data:))
+    /// `fromServer`: never an old copy kept on the phone (fails without internet).
+    func getExpert(_ uid: String, fromServer: Bool = false) async throws -> ExpertProfile? {
+        try await db.collection("experts").document(uid).getDocument(source: fromServer ? .server : .default).data().map(ExpertProfile.init(data:))
     }
 
     /// Live view of one expert (online, busy, consultations). Gives nil if they have no expert entry.

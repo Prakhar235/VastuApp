@@ -480,3 +480,46 @@ struct SafetyMenu: View {
         .accessibilityLabel("More options")
     }
 }
+
+/// Under a chat's header while there's no internet.
+struct OfflineStrip: View {
+    let text: String
+    @ObservedObject private var net = Connectivity.shared
+
+    var body: some View {
+        if net.offline {
+            HStack(spacing: 8) {
+                Image(systemName: "wifi.slash").font(.system(size: 13)).accessibilityHidden(true)
+                Text(text).font(.vt(12, .medium)).fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 0)
+            }
+            .foregroundColor(Color(hex: 0x92400E))
+            .padding(.horizontal, 17.5).padding(.vertical, 8)
+            .background(Color(hex: 0xFFF4E5))
+        }
+    }
+}
+
+/// "You're back online", shown over any screen for a few seconds when the internet returns.
+struct BackOnlineNotice: View {
+    @ObservedObject private var net = Connectivity.shared
+
+    var body: some View {
+        ZStack {
+            if net.showBackOnline {
+                HStack(spacing: 8) {
+                    Image(systemName: "wifi").font(.system(size: 13, weight: .semibold)).accessibilityHidden(true)
+                    Text(tr("You're back online", "आप फिर से ऑनलाइन हैं")).font(.vt(13, .semibold))
+                }
+                .foregroundColor(.white)
+                .padding(.horizontal, 16).padding(.vertical, 10)
+                .background(Capsule().fill(Color(hex: 0x047857)).shadow(color: .black.opacity(0.2), radius: 8, y: 2))
+                .padding(.top, 8)
+                .transition(.move(edge: .top).combined(with: .opacity))
+                .onAppear { UIAccessibility.post(notification: .announcement, argument: tr("You're back online", "आप फिर से ऑनलाइन हैं")) }
+            }
+        }
+        .allowsHitTesting(false)
+        .animation(.easeInOut(duration: 0.25), value: net.showBackOnline)
+    }
+}

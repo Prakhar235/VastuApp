@@ -20,6 +20,7 @@ struct RootView: View {
             // Rate a finished session with an expert, over whichever screen comes next.
             .overlay { SessionSheetsHost() }
             .toast($billing.message)
+            .overlay(alignment: .top) { BackOnlineNotice() }
             .fullScreenCover(item: $router.incomingCall) { call in
                 IncomingCallView(call: call)
             }

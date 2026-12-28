@@ -41,6 +41,8 @@ struct ChatMessage: Identifiable, Equatable {
     /// Optional photo, base64 JPEG (see ProfilePhotos.encodePostImage); blank if none.
     var image = ""
     var createdAtMillis: Int64 = 0
+    /// Still on this phone, waiting to reach the server. Never stored.
+    var pending = false
 
     init(id: String, senderUid: String, text: String, image: String, createdAtMillis: Int64) {
         self.id = id

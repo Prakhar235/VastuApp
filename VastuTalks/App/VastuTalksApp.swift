@@ -84,6 +84,8 @@ final class AppDelegate: NSObject, UIApplicationDelegate, MessagingDelegate, UNU
         Messaging.messaging().delegate = self
         UNUserNotificationCenter.current().delegate = self
         application.registerForRemoteNotifications()
+        Connectivity.shared.start()
+        OfflineOutbox.shared.start()
         PushTokens.start()
         Wallet.shared.start()
         SafetyStore.shared.start()
