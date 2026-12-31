@@ -7,6 +7,18 @@ enum PaidKind: String {
     case agent, expert
 }
 
+/// Anayra is free: AI chat, the AI call and the room scan cost nothing, with
+/// no daily limit. Nothing is charged for them and no billing session is
+/// opened, so none of the free-minute, low-balance or Add money UI appears.
+///
+/// The server refuses to charge agent sessions as well (billingTick in
+/// functions/billing.js), so installs older than this build stop being
+/// charged too, not just this one.
+///
+/// Only human experts are billed. The wallet, top-ups and expert earnings
+/// are unchanged. Same as Android's AGENT_IS_FREE in PaidSession.kt.
+let agentIsFree = true
+
 /// What a paid session (AI chat, AI call, expert call) shows: free time
 /// left today, the rate once that's used, what this session has cost, and
 /// whether the wallet has run out. Charging itself happens on the server
@@ -36,10 +48,13 @@ final class PaidSession: ObservableObject {
     /// The billing session id, needed to rate the session afterwards.
     let sessionId = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
 
-    var isFree: Bool { freeLeftSeconds > 0 }
+    /// Free with no limit and nothing to count down: Anayra, see `agentIsFree`.
+    let unlimitedFree: Bool
+
+    var isFree: Bool { unlimitedFree || freeLeftSeconds > 0 }
     /// Time to warn: as in the design, five minutes' worth or less with an expert
     /// (also when the balance chip turns red); under two minutes' with Anayra.
-    var lowBalance: Bool { !isFree && ratePerMin > 0 && Wallet.shared.balance <= ratePerMin * (kind == .expert ? 5 : 2) }
+    var lowBalance: Bool { !unlimitedFree && !isFree && ratePerMin > 0 && Wallet.shared.balance <= ratePerMin * (kind == .expert ? 5 : 2) }
 
     private var active = false
     private var inForeground = true
@@ -53,9 +68,10 @@ final class PaidSession: ObservableObject {
         self.label = label
         self.pauseInBackground = pauseInBackground
         self.mode = mode
+        unlimitedFree = kind == .agent && agentIsFree
         let wallet = Wallet.shared
-        ratePerMin = kind == .agent ? wallet.agentRatePerMin : wallet.expertRatePerMin
-        freeLeftSeconds = kind == .agent ? wallet.freeSecondsLeftToday : 0
+        ratePerMin = unlimitedFree ? 0 : (kind == .agent ? wallet.agentRatePerMin : wallet.expertRatePerMin)
+        freeLeftSeconds = (kind == .agent && !agentIsFree) ? wallet.freeSecondsLeftToday : 0
 
         NotificationCenter.default.publisher(for: UIApplication.didEnterBackgroundNotification)
             .sink { [weak self] _ in self?.setForeground(false) }.store(in: &bag)
@@ -98,7 +114,9 @@ final class PaidSession: ObservableObject {
         if pauseInBackground { restart() }
     }
 
-    private var running: Bool { active && (inForeground || !pauseInBackground) && !outOfBalance }
+    /// Anayra costs nothing, so no session is ever opened and billingTick is
+    /// never called: there is nothing to charge, count down or run out of.
+    private var running: Bool { !unlimitedFree && active && (inForeground || !pauseInBackground) && !outOfBalance }
 
     private func restart() {
         loop?.cancel()

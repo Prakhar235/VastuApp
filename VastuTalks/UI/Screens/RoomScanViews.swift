@@ -387,7 +387,7 @@ private struct CaptureStage: View {
                 .accessibilityLabel(tr("Switch camera", "कैमरा बदलें"))
             }
             Text(recording ? tr("Tap to stop and analyse", "रोककर विश्लेषण के लिए टैप करें")
-                           : tr("Record a video or upload one · First 10 min free", "वीडियो रिकॉर्ड या अपलोड करें · पहले 10 मिनट मुफ़्त"))
+                           : tr("Record a video or upload one · Free, no limit", "वीडियो रिकॉर्ड या अपलोड करें · मुफ़्त, कोई सीमा नहीं"))
                 .font(.vt(10.5, .regular)).foregroundColor(.white.opacity(0.55))
         }
         .padding(.horizontal, 24).padding(.bottom, 34)

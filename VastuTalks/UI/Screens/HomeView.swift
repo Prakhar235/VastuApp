@@ -505,7 +505,7 @@ private struct AnayraCard: View {
                                 .background(RoundedRectangle(cornerRadius: 6).fill(Color.vastuPrimarySoft))
                         }
                         (Text("Your Vastu guide · ").foregroundColor(.textSecondary)
-                         + Text("10 min free").foregroundColor(.success).font(.vt(11.5, .semibold)))
+                         + Text("always free").foregroundColor(.success).font(.vt(11.5, .semibold)))
                             .font(.vt(11.5, .regular))
                     }
                     Spacer(minLength: 0)

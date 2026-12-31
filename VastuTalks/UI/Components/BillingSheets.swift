@@ -81,7 +81,7 @@ private let refundLine = "Not satisfied with your first paid session? Tell us wi
 
 /// The design's sheet before a session with an expert. Offline: when they're
 /// usually back, Notify me, and See who's online now. Online: rate, free
-/// minutes (none — only Anayra has them), balance and how long that lasts,
+/// minutes (none — Anayra is the free one), balance and how long that lasts,
 /// a low-balance warning under 10 minutes, "Share my Anayra report", the
 /// refund promise, and Start. `onStart` gets whether to share.
 struct PreSessionSheet: View {
@@ -140,7 +140,7 @@ struct PreSessionSheet: View {
                 } else {
                     let rows: [(String, String)] = [
                         ("Rate", "₹\(perMin)/min (\(rupees(perMin * 60))/hr)"),
-                        ("Free minutes", "None (Anayra has \(wallet.freeSecondsPerDay / 60) free)"),
+                        ("Free minutes", "None (Anayra is free)"),
                         ("Wallet balance", rupees(wallet.balance)),
                         ("You can talk for", mins >= 60 ? "about \(mins / 60) hr \(mins % 60) min" : "about \(mins) min")
                     ]

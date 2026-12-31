@@ -488,13 +488,11 @@ struct AgentInCallView: View {
     let onEndCall: () -> Void
 
     @StateObject private var vm = AgentCallViewModel()
-    // Free minutes first, then the per-minute rate from the wallet (charged on the server).
+    // Calls with Anayra are free with no limit (agentIsFree): this opens no
+    // billing session and nothing is charged.
     @StateObject private var paid = PaidSession(kind: .agent, targetId: "anayra", label: "Call with \(AnanyaAgent.name)")
     @ObservedObject private var language = AgentLanguagePref.shared
     @Environment(\.scenePhase) private var scenePhase
-    @State private var disconnected = false
-    @State private var lowDismissed = false
-    @State private var addMoneyOpen = false
 
     var body: some View {
         ZStack {
@@ -564,19 +562,6 @@ struct AgentInCallView: View {
                     .transition(.opacity)
             }
 
-            if paid.lowBalance && !lowDismissed && !disconnected {
-                VStack {
-                    LowBalanceBanner(text: tr("Your balance is running low. Add credits to continue this session.",
-                                              "आपका बैलेंस कम है। सत्र जारी रखने के लिए क्रेडिट जोड़ें।"),
-                                     onAddCredits: { addMoneyOpen = true }, onDismiss: { lowDismissed = true })
-                        .padding(.top, 56)
-                    Spacer()
-                }
-            }
-            if addMoneyOpen { AddMoneySheet(onDismiss: { addMoneyOpen = false; lowDismissed = true }) }
-            if disconnected {
-                SessionEndedDialog(call: false, durationSeconds: vm.elapsedSeconds, cost: paid.sessionCost, onBack: onEndCall)
-            }
         }
         .toast($vm.toast)
         .mediaPicker($vm.mediaSource, onPhoto: { vm.photoToReview = $0 }, onVideo: { vm.videoToReview = $0 }, onError: { vm.toast = $0 })
@@ -588,9 +573,6 @@ struct AgentInCallView: View {
         .onDisappear {
             paid.stop()
             vm.finish()
-        }
-        .onChange(of: paid.outOfBalance) { out in
-            if out { vm.cutOff(); disconnected = true }
         }
         .onChange(of: scenePhase) { vm.isAppActive = $0 == .active }
     }

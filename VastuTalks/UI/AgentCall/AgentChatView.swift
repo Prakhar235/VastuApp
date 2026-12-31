@@ -332,11 +332,7 @@ struct AgentChatView: View {
     @StateObject private var voice = ChatVoice()
     @ObservedObject private var language = AgentLanguagePref.shared
     @State private var attachOpen = false
-    @State private var addMoneyOpen = false
     @State private var reportingId: Int?
-    @State private var sessionStart = Date()
-    @State private var disconnectedAt: Date?
-    @State private var lowDismissed = false
 
     var body: some View {
         ZStack {
@@ -347,39 +343,15 @@ struct AgentChatView: View {
                 FreeMinutesBar(session: paid)
                 OfflineStrip(text: tr("You're offline. \(AnanyaAgent.name) will reply when you're back online.",
                                       "आप ऑफ़लाइन हैं। ऑनलाइन आते ही \(AnanyaAgent.nameHi) जवाब देंगी।"))
-                ZStack(alignment: .bottom) {
-                    messagesAndComposer
-                    // Out of free minutes and balance: the composer is covered until money is added.
-                    if paid.outOfBalance { OutOfBalanceBar { addMoneyOpen = true } }
-                }
+                messagesAndComposer
             }
 
-            if paid.lowBalance && !lowDismissed && !paid.outOfBalance {
-                VStack {
-                    LowBalanceBanner(text: tr("Your balance is running low. Add credits to continue this session.",
-                                              "आपका बैलेंस कम है। सत्र जारी रखने के लिए क्रेडिट जोड़ें।"),
-                                     onAddCredits: { addMoneyOpen = true }, onDismiss: { lowDismissed = true })
-                        .padding(.top, 112)
-                    Spacer()
-                }
-            }
-            if let at = disconnectedAt {
-                SessionEndedDialog(call: false, durationSeconds: Int(at.timeIntervalSince(sessionStart)), cost: paid.sessionCost) {
-                    disconnectedAt = nil
-                    onBack()
-                }
-            }
             if let id = reportingId {
                 ReportAnswerSheet(onDismiss: { reportingId = nil }) { reason, note in
                     reportingId = nil
                     vm.reportAnswer(id, reason: reason, note: note)
                     vm.toast = tr("Thanks. Our team will review this answer.", "धन्यवाद, हमारी टीम इस जवाब की जाँच करेगी")
                 }
-            }
-            if addMoneyOpen {
-                AddMoneySheet(onDismiss: { addMoneyOpen = false },
-                              message: tr("Your free minutes for today are used up. Add money to keep chatting with \(AnanyaAgent.name) at ₹\(paid.ratePerMin)/min.",
-                                          "आज के मुफ़्त मिनट खत्म हो गए। \(AnanyaAgent.nameHi) से बात जारी रखने के लिए पैसे जोड़ें (₹\(paid.ratePerMin)/मिनट)।"))
             }
             if attachOpen {
                 AttachSheet(
@@ -423,9 +395,6 @@ struct AgentChatView: View {
         .onChange(of: vm.messages.last?.id) { _ in if vm.messages.last?.sender == .user { voice.stop() } }
         // …or leaves the app.
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.didEnterBackgroundNotification)) { _ in voice.stop() }
-        .onChange(of: paid.outOfBalance) { out in
-            if out { voice.stop(); disconnectedAt = Date() }
-        }
     }
 
     private var messagesAndComposer: some View {
@@ -655,7 +624,8 @@ struct FreeMinutesBar: View {
                     Text(" " + mmss(elapsed)).font(.vt(12, .bold)).foregroundColor(.white)
                 }
                 chip(free ? Color(hex: 0x22C55E).opacity(0.18) : Color(hex: 0xFFD93D).opacity(0.18)) {
-                    Text(free ? tr("Free · \(mmss(left)) left", "मुफ़्त · \(mmss(left)) बाकी")
+                    Text(session.unlimitedFree ? tr("Free · unlimited", "मुफ़्त · असीमित")
+                              : free ? tr("Free · \(mmss(left)) left", "मुफ़्त · \(mmss(left)) बाकी")
                               : tr("₹\(rate)/min · ₹\(session.sessionCost)", "₹\(rate)/मिनट · ₹\(session.sessionCost)"))
                         .font(.vt(11, .bold)).foregroundColor(free ? Color(hex: 0x86EFAC) : Color(hex: 0xFFD93D))
                 }
@@ -669,11 +639,13 @@ struct FreeMinutesBar: View {
                 ZStack(alignment: .leading) {
                     RoundedRectangle(cornerRadius: 2).fill(Color.white.opacity(0.14))
                     RoundedRectangle(cornerRadius: 2).fill(free ? Color(hex: 0x22C55E) : Color(hex: 0xFFD93D))
-                        .frame(width: geo.size.width * (free ? min(1, max(0, CGFloat(left) / CGFloat(freeTotal))) : 1))
+                        .frame(width: geo.size.width * ((free && !session.unlimitedFree) ? min(1, max(0, CGFloat(left) / CGFloat(freeTotal))) : 1))
                 }
             }
             .frame(height: 4)
-            Text(free ? tr("First \(freeMins) min free each day, then ₹\(rate)/min from your balance", "हर दिन पहले \(freeMins) मिनट मुफ़्त, फिर ₹\(rate)/मिनट आपके बैलेंस से कटेगा")
+            Text(session.unlimitedFree
+                      ? tr("Talk to \(AnanyaAgent.name) as long as you like — always free", "\(AnanyaAgent.nameHi) से जितना चाहें बात करें — हमेशा मुफ़्त")
+                      : free ? tr("First \(freeMins) min free each day, then ₹\(rate)/min from your balance", "हर दिन पहले \(freeMins) मिनट मुफ़्त, फिर ₹\(rate)/मिनट आपके बैलेंस से कटेगा")
                       : tr("Now charging ₹\(rate)/min from your balance", "₹\(rate)/मिनट शुल्क लागू — बैलेंस से कट रहा है"))
                 .font(.vt(10.5, .regular)).foregroundColor(.white.opacity(0.7))
         }
@@ -688,28 +660,6 @@ struct FreeMinutesBar: View {
         HStack(spacing: 0, content: content)
             .padding(.horizontal, 10).padding(.vertical, 6)
             .background(Capsule().fill(bg))
-    }
-}
-
-/// Covers the composer once the free minutes and the wallet have run out.
-private struct OutOfBalanceBar: View {
-    let onAddMoney: () -> Void
-    var body: some View {
-        HStack(spacing: 12) {
-            Text(tr("Free minutes used up. Add money to keep chatting.", "मुफ़्त मिनट खत्म। बात जारी रखने के लिए पैसे जोड़ें।"))
-                .font(.vt(12.5, .regular)).foregroundColor(.textPrimary)
-            Spacer(minLength: 0)
-            Button(action: onAddMoney) {
-                Text(tr("Add money", "पैसे जोड़ें")).font(.vt(13, .semibold)).foregroundColor(.white)
-                    .padding(.horizontal, 16).padding(.vertical, 10)
-                    .background(RoundedRectangle(cornerRadius: 12)
-                        .fill(LinearGradient(colors: [Color(hex: 0x7C3AED), Color(hex: 0x4F46E5)], startPoint: .leading, endPoint: .trailing)))
-            }
-            .buttonStyle(.plain)
-        }
-        .padding(.horizontal, 17.5).padding(.vertical, 16)
-        .frame(maxWidth: .infinity)
-        .background(Color.white.ignoresSafeArea(edges: .bottom))
     }
 }
 
