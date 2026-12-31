@@ -7,11 +7,12 @@
  *   - verifyApplePurchase: the same for an App Store top-up from the iPhone
  *     app; Apple's signed transaction is checked against Apple's root
  *     certificates (apple-certs/) and credited to the same wallet.
- *   - billingTick: the app calls this when a paid session (AI chat, AI call,
- *     expert call) starts and then once a minute. Each call pays for the next
- *     minute: for Anayra, free minutes first (freeSecondsPerDay, reset at
- *     midnight IST); then the per-minute rate from the balance. Sessions with
- *     experts have no free minutes.
+ *   - billingTick: the app calls this when a paid session with an expert
+ *     starts and then once a minute. Each call pays for the next minute at
+ *     the per-minute rate, from the balance. Anayra (AI chat, AI call, room
+ *     scan) is free with no limit: an "agent" tick charges nothing and
+ *     touches nothing, so apps older than that change stop charging too, and
+ *     freeSecondsPerDay no longer applies to anything.
  *
  * The app can read its own wallet and transactions but can't write them
  * (firestore.rules), so a modified app can't add money.
@@ -273,6 +274,24 @@ exports.billingTick = onCall(async (request) => {
   if (kind !== "agent" && kind !== "expert") throw new HttpsError("invalid-argument", "Bad session kind.");
   const label = String(request.data?.label || (kind === "agent" ? "Chat with Anayra" : "Expert call")).slice(0, 60);
   const mode = request.data?.mode === "chat" ? "chat" : "video";
+
+  // Anayra (AI chat, AI call, room scan) is free with no limit: charge
+  // nothing, open no session and leave the wallet alone. Apps older than
+  // this release still call billingTick for agent sessions, so they are
+  // answered here rather than at the client, and stop being charged too.
+  // Only human expert sessions are billed.
+  if (kind === "agent") {
+    const walletSnap = await db().doc(`wallets/${uid}`).get();
+    return {
+      allowed: true,
+      balance: walletSnap.get("balance") || 0,
+      ratePerMin: 0,
+      freeMinute: true,
+      freeSecondsLeft: 24 * 60 * 60,
+      sessionCost: 0,
+      paidForMs: MINUTE_MS,
+    };
+  }
 
   const config = await billingConfig();
   const defaultRate = Number(kind === "agent" ? config.agentRatePerMin : config.expertRatePerMin) || 0;

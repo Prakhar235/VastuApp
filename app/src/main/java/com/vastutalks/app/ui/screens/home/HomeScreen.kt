@@ -562,7 +562,7 @@ private fun AnayraCard(onScan: () -> Unit, onChat: () -> Unit) {
                 Text(
                     androidx.compose.ui.text.buildAnnotatedString {
                         append("Your Vastu guide · ")
-                        withStyle(androidx.compose.ui.text.SpanStyle(color = Success, fontWeight = FontWeight.SemiBold)) { append("10 min free") }
+                        withStyle(androidx.compose.ui.text.SpanStyle(color = Success, fontWeight = FontWeight.SemiBold)) { append("always free") }
                     },
                     fontSize = 11.5.sp,
                     color = TextSecondary,

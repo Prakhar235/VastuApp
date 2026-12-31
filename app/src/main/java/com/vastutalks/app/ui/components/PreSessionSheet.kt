@@ -48,7 +48,7 @@ private const val REFUND_LINE = "Not satisfied with your first paid session? Tel
 /**
  * The design's sheet before a session with an expert. Offline: when
  * they're usually back, Notify me, and See who's online now. Online: rate,
- * free minutes (none — only Anayra has them), balance and how long that
+ * free minutes (none — Anayra is the free one), balance and how long that
  * lasts, a low-balance warning under 10 minutes, "Share my Anayra report",
  * the refund promise, and Start. [onStart] gets whether to share.
  */
@@ -107,7 +107,7 @@ fun PreSessionSheet(
             } else {
                 val rows = listOf(
                     "Rate" to "₹$perMin/min (₹${"%,d".format(perMin * 60)}/hr)",
-                    "Free minutes" to "None (Anayra has ${Wallet.freeSecondsPerDay / 60} free)",
+                    "Free minutes" to "None (Anayra is free)",
                     "Wallet balance" to "₹" + java.text.NumberFormat.getIntegerInstance(java.util.Locale("en", "IN")).format(Wallet.balance),
                     "You can talk for" to if (mins >= 60) "about ${mins / 60} hr ${mins % 60} min" else "about $mins min"
                 )

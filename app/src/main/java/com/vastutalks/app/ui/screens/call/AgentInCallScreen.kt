@@ -498,22 +498,13 @@ fun AgentInCallScreen(startWithVideo: Boolean = false, onEndCall: () -> Unit) {
         else -> CallStatus.LISTENING
     }
     var showTranscript by remember { mutableStateOf(false) }
-    // Free minutes first, then the per-minute rate from the wallet (charged on the server).
+    // Anayra calls are free with no limit (AGENT_IS_FREE); this only reports
+    // that on screen, nothing is charged.
     val paid = com.vastutalks.app.data.billing.rememberPaidSession(
         kind = com.vastutalks.app.data.billing.PaidKind.AGENT,
         targetId = "anayra",
         label = "Call with ${com.vastutalks.app.data.model.AnanyaAgent.NAME}"
     )
-    var disconnected by remember { mutableStateOf(false) }
-    var lowDismissed by remember { mutableStateOf(false) }
-    var addMoneyOpen by remember { mutableStateOf(false) }
-    LaunchedEffect(paid.outOfBalance) {
-        if (paid.outOfBalance) {
-            voice.stop()
-            isMuted = true
-            disconnected = true
-        }
-    }
     DarkScreenStatusBar()
     Box(modifier = Modifier.fillMaxSize().agentScreenBackground()) {
         if (!isVideo && !isScanning) {
@@ -521,6 +512,7 @@ fun AgentInCallScreen(startWithVideo: Boolean = false, onEndCall: () -> Unit) {
                 status = status,
                 speaking = voice.isSpeaking,
                 elapsedSeconds = elapsedSeconds,
+                unlimitedFree = paid.unlimitedFree,
                 freeLeftSeconds = paid.freeLeftSeconds,
                 ratePerMin = paid.ratePerMin,
                 lastUser = chatMessages.lastOrNull { it.sender == ChatSender.USER && it.text.isNotBlank() }?.text,
@@ -702,18 +694,6 @@ fun AgentInCallScreen(startWithVideo: Boolean = false, onEndCall: () -> Unit) {
             )
         }
 
-        if (paid.lowBalance && !lowDismissed && !disconnected) {
-            com.vastutalks.app.ui.components.LowBalanceBanner(
-                text = tr("Your balance is running low. Add credits to continue this session.", "आपका बैलेंस कम है। सत्र जारी रखने के लिए क्रेडिट जोड़ें।"),
-                onAddCredits = { addMoneyOpen = true },
-                onDismiss = { lowDismissed = true },
-                modifier = Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 56.dp)
-            )
-        }
-        if (addMoneyOpen) com.vastutalks.app.ui.components.AddMoneySheet(onDismiss = { addMoneyOpen = false; lowDismissed = true })
-        if (disconnected) {
-            com.vastutalks.app.ui.components.SessionEndedDialog(call = false, durationSeconds = elapsedSeconds, cost = paid.sessionCost, onBack = onEndCall)
-        }
     }
 }
 
@@ -1088,6 +1068,7 @@ private fun TalkToAnayra(
     status: CallStatus,
     speaking: Boolean,
     elapsedSeconds: Int,
+    unlimitedFree: Boolean,
     freeLeftSeconds: Int,
     ratePerMin: Int,
     lastUser: String?,
@@ -1110,12 +1091,14 @@ private fun TalkToAnayra(
                 modifier = Modifier.clip(RoundedCornerShape(999.dp)).background(Color.White.copy(alpha = 0.12f)).padding(horizontal = 10.dp, vertical = 6.dp)
             )
             Text(
-                if (freeLeft > 0) tr("Free · ${mmss(freeLeft)} left", "मुफ़्त · ${mmss(freeLeft)} बाकी") else tr("₹$ratePerMin/min", "₹$ratePerMin/मिनट"),
-                color = if (freeLeft > 0) Color(0xFF86EFAC) else Color(0xFFFFD93D), fontSize = 10.5.sp, fontWeight = FontWeight.Bold,
+                if (unlimitedFree) tr("Free", "मुफ़्त")
+                else if (freeLeft > 0) tr("Free · ${mmss(freeLeft)} left", "मुफ़्त · ${mmss(freeLeft)} बाकी")
+                else tr("₹$ratePerMin/min", "₹$ratePerMin/मिनट"),
+                color = if (unlimitedFree || freeLeft > 0) Color(0xFF86EFAC) else Color(0xFFFFD93D), fontSize = 10.5.sp, fontWeight = FontWeight.Bold,
                 modifier = Modifier
                     .padding(start = 6.dp)
                     .clip(RoundedCornerShape(999.dp))
-                    .background(if (freeLeft > 0) Color(0x2E22C55E) else Color(0x2EFFD93D))
+                    .background(if (unlimitedFree || freeLeft > 0) Color(0x2E22C55E) else Color(0x2EFFD93D))
                     .padding(horizontal = 10.dp, vertical = 6.dp)
             )
             Spacer(Modifier.weight(1f))

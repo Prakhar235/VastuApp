@@ -417,7 +417,6 @@ fun AgentChatScreen(
         label = "Chat with ${AnanyaAgent.NAME}",
         pauseInBackground = true
     )
-    var addMoneyOpen by remember { mutableStateOf(false) }
     val recorder = com.vastutalks.app.ui.components.rememberVoiceRecorder(
         onRecorded = { wav -> viewModel.sendVoice(wav, toast) },
         onTooShort = { toast(tr("Hold on — that was too short. Tap record and speak.", "बहुत छोटा था — रिकॉर्ड दबाकर बोलें।")) }
@@ -427,12 +426,6 @@ fun AgentChatScreen(
     ) { granted -> if (granted) recorder.start() else toast(tr("Allow the microphone to record your question.", "सवाल रिकॉर्ड करने के लिए माइक की अनुमति दें।")) }
     // Replies to a recorded question are read aloud as well as shown.
     val voice = com.vastutalks.app.ui.components.rememberAgentVoice()
-    val sessionStart = remember { System.currentTimeMillis() }
-    var disconnectedAt by remember { mutableStateOf<Long?>(null) }
-    var lowDismissed by remember { mutableStateOf(false) }
-    androidx.compose.runtime.LaunchedEffect(paid.outOfBalance) {
-        if (paid.outOfBalance) { voice.stop(); disconnectedAt = System.currentTimeMillis() }
-    }
     androidx.compose.runtime.LaunchedEffect(voice) {
         viewModel.spokenReplies.collect { voice.speak(spokenForm(it)) }
     }
@@ -490,28 +483,7 @@ fun AgentChatScreen(
                     onToast = toast,
                     modifier = Modifier.fillMaxSize()
                 )
-                // Out of free minutes and balance: the composer is covered until money is added.
-                if (paid.outOfBalance) {
-                    OutOfBalanceBar(onAddMoney = { addMoneyOpen = true }, modifier = Modifier.align(Alignment.BottomCenter))
-                }
             }
-        }
-
-        if (paid.lowBalance && !lowDismissed && !paid.outOfBalance) {
-            com.vastutalks.app.ui.components.LowBalanceBanner(
-                text = tr("Your balance is running low. Add credits to continue this session.", "आपका बैलेंस कम है। सत्र जारी रखने के लिए क्रेडिट जोड़ें।"),
-                onAddCredits = { addMoneyOpen = true },
-                onDismiss = { lowDismissed = true },
-                modifier = Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 112.dp)
-            )
-        }
-        disconnectedAt?.let { at ->
-            com.vastutalks.app.ui.components.SessionEndedDialog(
-                call = false,
-                durationSeconds = ((at - sessionStart) / 1000).toInt(),
-                cost = paid.sessionCost,
-                onBack = { disconnectedAt = null; onBack() }
-            )
         }
 
         reportingId?.let { id ->
@@ -522,16 +494,6 @@ fun AgentChatScreen(
                     viewModel.reportAnswer(id, reason, note)
                     toast(tr("Thanks. Our team will review this answer.", "धन्यवाद, हमारी टीम इस जवाब की जाँच करेगी"))
                 }
-            )
-        }
-
-        if (addMoneyOpen) {
-            com.vastutalks.app.ui.components.AddMoneySheet(
-                onDismiss = { addMoneyOpen = false },
-                message = tr(
-                    "Your free minutes for today are used up. Add money to keep chatting with ${AnanyaAgent.NAME} at ₹${paid.ratePerMin}/min.",
-                    "आज के मुफ़्त मिनट खत्म हो गए। ${AnanyaAgent.NAME_HI} से बात जारी रखने के लिए पैसे जोड़ें (₹${paid.ratePerMin}/मिनट)।"
-                )
             )
         }
 
@@ -657,7 +619,8 @@ internal fun FreeMinutesBar(session: com.vastutalks.app.data.billing.PaidSession
             Box(Modifier.width(8.dp))
             BarChip(if (free) Color(0x2E22C55E) else Color(0x2EFFD93D)) {
                 Text(
-                    if (free) tr("Free · ${mmss(left)} left", "मुफ़्त · ${mmss(left)} बाकी")
+                    if (session.unlimitedFree) tr("Free · unlimited", "मुफ़्त · असीमित")
+                    else if (free) tr("Free · ${mmss(left)} left", "मुफ़्त · ${mmss(left)} बाकी")
                     else tr("₹$rate/min · ₹${session.sessionCost}", "₹$rate/मिनट · ₹${session.sessionCost}"),
                     color = if (free) Color(0xFF86EFAC) else Color(0xFFFFD93D),
                     fontSize = 11.sp,
@@ -673,14 +636,15 @@ internal fun FreeMinutesBar(session: com.vastutalks.app.data.billing.PaidSession
         Box(Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(2.dp)).background(Color.White.copy(alpha = 0.14f))) {
             Box(
                 Modifier
-                    .fillMaxWidth(if (free) (left / freeTotal.toFloat()).coerceIn(0f, 1f) else 1f)
+                    .fillMaxWidth(if (session.unlimitedFree || !free) 1f else (left / freeTotal.toFloat()).coerceIn(0f, 1f))
                     .height(4.dp)
                     .clip(RoundedCornerShape(2.dp))
                     .background(if (free) Color(0xFF22C55E) else Color(0xFFFFD93D))
             )
         }
         Text(
-            if (free) tr("First $freeMins min free each day, then ₹$rate/min from your balance", "हर दिन पहले $freeMins मिनट मुफ़्त, फिर ₹$rate/मिनट आपके बैलेंस से कटेगा")
+            if (session.unlimitedFree) tr("Talk to ${AnanyaAgent.NAME} as long as you like — always free", "${AnanyaAgent.NAME} से जितना चाहें बात करें — हमेशा मुफ़्त")
+            else if (free) tr("First $freeMins min free each day, then ₹$rate/min from your balance", "हर दिन पहले $freeMins मिनट मुफ़्त, फिर ₹$rate/मिनट आपके बैलेंस से कटेगा")
             else tr("Now charging ₹$rate/min from your balance", "₹$rate/मिनट शुल्क लागू — बैलेंस से कट रहा है"),
             color = Color.White.copy(alpha = 0.7f),
             fontSize = 10.5.sp
@@ -1149,34 +1113,6 @@ private fun AttachOption(icon: androidx.compose.ui.graphics.vector.ImageVector, 
             Text(sub, fontSize = 11.sp, color = TextSecondary, modifier = Modifier.padding(top = 2.dp))
         }
         Icon(Icons.Filled.ChevronRight, null, tint = TextHint, modifier = Modifier.size(18.dp))
-    }
-}
-
-/** Covers the composer once the free minutes and the wallet have run out. */
-@Composable
-private fun OutOfBalanceBar(onAddMoney: () -> Unit, modifier: Modifier = Modifier) {
-    Row(
-        modifier
-            .fillMaxWidth()
-            .background(Color.White)
-            .padding(horizontal = 17.5.dp, vertical = 16.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Text(
-            tr("Free minutes used up. Add money to keep chatting.", "मुफ़्त मिनट खत्म। बात जारी रखने के लिए पैसे जोड़ें।"),
-            fontSize = 12.5.sp,
-            color = Color(0xFF1A202C),
-            modifier = Modifier.weight(1f).padding(end = 12.dp)
-        )
-        Box(
-            Modifier
-                .clip(RoundedCornerShape(12.dp))
-                .background(Brush.horizontalGradient(listOf(Color(0xFF7C3AED), Color(0xFF4F46E5))))
-                .clickable(onClick = onAddMoney)
-                .padding(horizontal = 16.dp, vertical = 10.dp)
-        ) {
-            Text(tr("Add money", "पैसे जोड़ें"), color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-        }
     }
 }
 

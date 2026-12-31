@@ -384,7 +384,7 @@ private fun CaptureStage(viewModel: RoomScanViewModel, onClose: () -> Unit) {
                 }
                 Text(
                     if (recording) tr("Tap to stop and analyse", "रोककर विश्लेषण के लिए टैप करें")
-                    else tr("Record a video or upload one · First 10 min free", "वीडियो रिकॉर्ड या अपलोड करें · पहले 10 मिनट मुफ़्त"),
+                    else tr("Record a video or upload one · Free, no limit", "वीडियो रिकॉर्ड या अपलोड करें · मुफ़्त, कोई सीमा नहीं"),
                     color = Color.White.copy(alpha = 0.55f), fontSize = 10.5.sp
                 )
             }
